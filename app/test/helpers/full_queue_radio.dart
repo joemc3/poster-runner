@@ -1,11 +1,16 @@
 /// A stand-in radio for the Characteristic C paged read, and realistic records
 ///
 /// The radio connects the Front Desk loop ([readAllPages]) to a real
-/// [FullQueuePageServer]: a write emulates an ATT write at a given MTU (parts
-/// of MTU minus 3 bytes, each passed to `handleWrite` at its offset, as a long
-/// write delivers them), and a read emulates an ATT read (a read at offset 0,
-/// then, while the part returned is MTU minus 1 bytes long, a Read Blob at the
-/// next offset; the parts joined).
+/// [FullQueuePageServer]: a write emulates an ATT write at a given MTU (one
+/// write when the request fits in MTU minus 3 bytes; otherwise a long write,
+/// parts of MTU minus 5 bytes, as a Prepare Write Request carries, each passed
+/// to `handleWrite` at its offset), and a read emulates an ATT read (a read at
+/// offset 0, then, while the part returned is MTU minus 1 bytes long, a Read
+/// Blob at the next offset; the parts joined).
+///
+/// The radio does not model the Prepare Write Response (the echo of each part)
+/// or the Execute Write Request that ends a long write: each part counts once
+/// `handleWrite` takes it.
 library;
 
 import 'dart:math' as math;
@@ -67,7 +72,9 @@ class StandInRadio {
     if (beforeWrite != null) {
       await beforeWrite!(parsePageRequest(bytes)!);
     }
-    final int partLimit = mtu - 3;
+    // One Write Request carries MTU minus 3 bytes; a long write's Prepare
+    // Write Request carries MTU minus 5 (it also holds the 2-byte offset).
+    final int partLimit = bytes.length <= mtu - 3 ? mtu - 3 : mtu - 5;
     int offset = 0;
     do {
       final int end = math.min(offset + partLimit, bytes.length);

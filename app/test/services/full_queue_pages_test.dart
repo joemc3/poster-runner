@@ -79,8 +79,9 @@ void main() {
       expect(page.more, isTrue);
     });
 
-    // A write that does not parse is taken as the first part of a long write
-    // (see "long page requests"), so it is not refused; the cursor stays.
+    // A write that does not parse and does not end in `}` is taken as the
+    // first part of a long write (see "long page requests"), so it is not
+    // refused; the cursor is cleared.
     test('a page request that does not parse clears the cursor, so a read cannot skip', () {
       final FullQueuePageServer server = serverOver(list, mtu: 185);
       expect(server.handleWrite('dev', 0, encodePageRequest(pageOrder(list)[3].uniqueId)), isTrue);
@@ -215,6 +216,121 @@ void main() {
       // The parts were dropped, so the rest of the request has nothing to join.
       expect(server.handleWrite('dev', 20, request.sublist(20, 40)), isFalse);
       expect(server.cursorOf('dev'), isNull);
+    });
+  });
+
+  // Review round 2, findings 3 and 4: a whole malformed request is refused,
+  // a request may not grow past 512 bytes, and a request that stops parsing
+  // has no cursor.
+  group('page requests refused or cleared', () {
+    final RecordFactory make = RecordFactory(13);
+    final List<PosterRequest> list = <PosterRequest>[
+      for (int i = 0; i < 6; i++) make.fulfilled(),
+      for (int i = 0; i < 3; i++) make.active(),
+    ];
+
+    test('a whole malformed request (ends in }) at offset 0 is refused; the cursor stays cleared', () {
+      final FullQueuePageServer server = serverOver(list, mtu: 185);
+      for (final String bad in <String>['{"after": 3}', '{"before": ""}', '{}', 'nonsense}']) {
+        expect(server.handleWrite('dev', 0, encodePageRequest(pageOrder(list)[2].uniqueId)), isTrue);
+        expect(server.handleWrite('dev', 0, utf8.encode(bad)), isFalse, reason: bad);
+        expect(server.cursorOf('dev'), isNull, reason: bad);
+        // Refused, so nothing is kept to append to.
+        expect(server.handleWrite('dev', bad.length, utf8.encode('x')), isFalse, reason: bad);
+      }
+      expect(parsePage(server.handleRead('dev', 0)).items.first.uniqueId, pageOrder(list).first.uniqueId);
+    });
+
+    test('a part that takes the request past 512 bytes is refused and the request dropped', () {
+      final FullQueuePageServer server = serverOver(list, mtu: 185);
+      expect(kMaxPageRequestBytes, 512);
+
+      // One write over the cap.
+      expect(server.handleWrite('dev', 0, List<int>.filled(513, 0x20)), isFalse);
+      expect(server.cursorOf('dev'), isNull);
+
+      // Parts up to exactly 512 bytes are taken; the next byte is refused.
+      final List<int> start = utf8.encode('{"after":"');
+      expect(server.handleWrite('dev', 0, start), isTrue);
+      expect(server.handleWrite('dev', start.length, List<int>.filled(512 - start.length, 0x61)), isTrue);
+      expect(server.handleWrite('dev', 512, <int>[0x61]), isFalse);
+      expect(server.cursorOf('dev'), isNull);
+      // Dropped: the part that would have followed has nothing to join.
+      expect(server.handleWrite('dev', 512, <int>[0x61]), isFalse);
+
+      // A whole request of exactly 512 bytes is taken.
+      final String id = 'a' * (512 - encodePageRequest('').length);
+      final Uint8List atCap = encodePageRequest(id);
+      expect(atCap.length, 512);
+      expect(server.handleWrite('dev', 0, atCap), isTrue);
+      expect(server.cursorOf('dev'), id);
+    });
+
+    test('a part appended after a request parsed, that breaks it, clears the cursor', () {
+      final FullQueuePageServer server = serverOver(list, mtu: 185);
+      final Uint8List request = encodePageRequest(pageOrder(list)[3].uniqueId);
+      expect(server.handleWrite('dev', 0, request), isTrue);
+      expect(server.cursorOf('dev'), pageOrder(list)[3].uniqueId);
+
+      expect(server.handleWrite('dev', request.length, utf8.encode('x')), isTrue);
+      expect(server.cursorOf('dev'), isNull);
+      // The first page, not the page after the older cursor.
+      expect(parsePage(server.handleRead('dev', 0)).items.first.uniqueId, pageOrder(list).first.uniqueId);
+    });
+  });
+
+  // Review round 2, finding 5: the read path at every kind of offset, through
+  // bytesFromOffset and FullQueuePageServer.handleRead.
+  group('reads at an offset', () {
+    final Uint8List data = Uint8List.fromList(List<int>.generate(300, (int i) => i % 256));
+
+    test('bytesFromOffset: offset 0 is the whole value, a mid offset the rest', () {
+      expect(bytesFromOffset(data, 0), data);
+      final Uint8List rest = bytesFromOffset(data, 179);
+      expect(rest, data.sublist(179));
+      expect(rest.length, 121);
+    });
+
+    test('bytesFromOffset: at the end, past it, or negative is empty', () {
+      for (final int offset in <int>[data.length, data.length + 1, data.length + 500, -1]) {
+        expect(bytesFromOffset(data, offset), isEmpty, reason: 'offset $offset');
+      }
+    });
+
+    test('bytesFromOffset returns a copy, not a view', () {
+      final Uint8List source = Uint8List.fromList(<int>[1, 2, 3, 4]);
+      final Uint8List rest = bytesFromOffset(source, 1);
+      source[2] = 99;
+      expect(rest, <int>[2, 3, 4]);
+    });
+
+    test('bytesFromOffset: the parts read in order rebuild the value', () {
+      final List<int> rebuilt = <int>[];
+      int offset = 0;
+      while (true) {
+        final Uint8List rest = bytesFromOffset(data, offset);
+        if (rest.isEmpty) break;
+        // A client takes at most MTU minus 1 bytes per read; 184 at an MTU of 185.
+        final List<int> part = rest.take(184).toList();
+        rebuilt.addAll(part);
+        offset += part.length;
+        if (part.length < 184) break;
+      }
+      expect(rebuilt, data);
+    });
+
+    test('handleRead: offset 0, a mid offset, the end, past the end and negative', () {
+      final RecordFactory make = RecordFactory(17);
+      final List<PosterRequest> list = <PosterRequest>[for (int i = 0; i < 8; i++) make.fulfilled()];
+      final FullQueuePageServer server = FullQueuePageServer(records: () => list, budgetFor: (_) => 509);
+
+      final Uint8List page = server.handleRead('dev', 0);
+      expect(page, encodePage(list, '', 509));
+      expect(page.length, greaterThan(100));
+      expect(server.handleRead('dev', 100), page.sublist(100));
+      expect(server.handleRead('dev', page.length), isEmpty);
+      expect(server.handleRead('dev', page.length + 1), isEmpty);
+      expect(server.handleRead('dev', -1), isEmpty);
     });
   });
 

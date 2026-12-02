@@ -136,28 +136,6 @@ class BleServerService {
   static Uint8List _encode(Map<String, dynamic> json) =>
       Uint8List.fromList(utf8.encode(jsonEncode(json)));
 
-  /// The part of a long Characteristic C value (one page) a read at [offset] returns
-  ///
-  /// A page is sized to fit one read response (see pageBudget), so this
-  /// normally serves offset 0 only. A client reads a value longer than its MTU
-  /// allows with Read Blob requests,
-  /// each at a growing offset, and ble_peripheral passes our value through as
-  /// is. So the reply is [data] from [offset] on, with the offset set. An offset
-  /// equal to the length gives an empty value (the end). An offset beyond the
-  /// end, or a negative one, also gives an empty value with status 0: that is
-  /// what the platform really sends. ble_peripheral 2.4.0 ignores `status` on
-  /// a read reply (Apple answers success whenever the value is non-null,
-  /// Android sends GATT_SUCCESS), and turns a null result into a one-byte
-  /// [0x00] success (lib/src/pigeon/ble_callback_handler.dart, onReadRequest),
-  /// so neither an error status nor null would reach the client as a failure.
-  static ReadRequestResult readResultAtOffset(Uint8List data, int offset) {
-    return ReadRequestResult(
-      value: bytesFromOffset(data, offset), // a copy, not a view, for the platform channel
-      offset: offset,
-      status: 0, // Success
-    );
-  }
-
   /// Is currently advertising
   bool get isAdvertising => _isAdvertising;
 
@@ -419,10 +397,21 @@ class BleServerService {
   /// Note: This callback must be synchronous. For async operations, cache the data beforehand.
   ///
   /// Each read returns the page after the device's last page request, from
-  /// [offset] on ([FullQueuePageServer.handleRead]). A read at offset 0
-  /// snapshots the page for the device; its later reads are served from that
-  /// snapshot. A read at or past the end gets an empty success; see
-  /// [readResultAtOffset] for why that is all the platform can send.
+  /// [offset] on ([FullQueuePageServer.handleRead]). A page is sized to fit
+  /// one read response (see pageBudget), so this normally serves offset 0
+  /// only; a client reads a longer value with Read Blob requests at growing
+  /// offsets, and ble_peripheral passes our value through as is. A read at
+  /// offset 0 snapshots the page for the device; its later reads are served
+  /// from that snapshot.
+  ///
+  /// An offset equal to the length gives an empty value (the end). An offset
+  /// beyond the end, or a negative one, also gives an empty value with status
+  /// 0: that is what the platform really sends. ble_peripheral 2.4.0 ignores
+  /// `status` on a read reply (Apple answers success whenever the value is
+  /// non-null, Android sends GATT_SUCCESS), and turns a null result into a
+  /// one-byte [0x00] success (lib/src/pigeon/ble_callback_handler.dart,
+  /// onReadRequest), so neither an error status nor null would reach the
+  /// client as a failure.
   ReadRequestResult? _handleReadRequest(
       String deviceId, String characteristicId, int offset, Uint8List? value) {
     debugPrint('[BLE Server] Read request from $deviceId: char=$characteristicId, offset=$offset');
@@ -467,7 +456,19 @@ class BleServerService {
   /// under 50 bytes, one write at the MTUs the app meets (185 and up); at a
   /// smaller MTU it arrives as a long write, whose parts
   /// [FullQueuePageServer.handleWrite] joins by offset. Each part it takes is
-  /// answered with success; a part at a wrong offset is refused.
+  /// answered with success, echoing the part's value and offset; a part it
+  /// refuses (a wrong offset, past 512 bytes, or a whole malformed request)
+  /// is answered with an error.
+  ///
+  /// The echo matters on Android: ble_peripheral sends our value and offset
+  /// as they are, and a long write's Prepare Write Response must repeat the
+  /// part it answers (a client that gets something else cancels the write).
+  /// Apple ignores both. Even with the echo, a long write to an Android Back
+  /// Office cannot finish: ble_peripheral 2.4.0 has no Execute Write handler
+  /// there, so the client's Execute Write Request is never answered. A page
+  /// request at an MTU of 23 (failed MTU negotiation) is therefore not
+  /// supported on an Android Back Office; a request on A at that MTU needs a
+  /// long write too, so that MTU was not workable before paging either.
   WriteRequestResult? _handleWriteRequest(
       String deviceId, String characteristicId, int offset, Uint8List? value) {
     if (value == null) {
@@ -509,8 +510,8 @@ class BleServerService {
     if (sameUuid(characteristicId, fullQueueSyncCharacteristicUuid)) {
       if (!_fullQueuePages.handleWrite(deviceId, offset, value)) {
         debugPrint(
-          '[BLE Server] Page request part from $deviceId at offset $offset does not follow '
-          'the parts before it; refused, cursor unchanged',
+          '[BLE Server] Page request part from $deviceId at offset $offset refused (wrong offset, '
+          'over $kMaxPageRequestBytes bytes, or a malformed request); request and cursor cleared',
         );
         return WriteRequestResult(status: 1); // Error
       }
@@ -518,7 +519,8 @@ class BleServerService {
         '[BLE Server] Page request part from $deviceId at offset $offset taken; '
         'cursor: "${_fullQueuePages.cursorOf(deviceId) ?? ''}"',
       );
-      return WriteRequestResult(status: 0); // Success
+      // Success, echoing the part (a Prepare Write Response repeats it on Android).
+      return WriteRequestResult(value: value, offset: offset, status: 0);
     }
 
     // Unknown characteristic

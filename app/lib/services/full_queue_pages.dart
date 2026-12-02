@@ -79,6 +79,11 @@ List<Object?> pageItem(PosterRequest record) => <Object?>[
       record.status.name,
     ];
 
+/// Most bytes a page request may join to: the 512-byte attribute maximum
+///
+/// A real page request is under 50 bytes; parts past this are refused.
+const int kMaxPageRequestBytes = 512;
+
 // `{"items":[` and `],"more":` around the items, then `true}` or `false}`.
 const int _pageOverhead = 10 + 9;
 
@@ -239,28 +244,52 @@ class FullQueuePageServer {
   /// arrives as a long write: parts at growing offsets. A part at offset 0
   /// starts a new request; a part at the length joined so far is appended;
   /// any other part is refused (returns false) and the request so far is
-  /// dropped. Once the joined parts parse as a page request, the cursor is
-  /// set. From the first part until then, and after a refused part, the
-  /// device has no cursor, so a read serves the first page: a request that
-  /// never arrives whole can then only give a page the Front Desk rejects
-  /// (its uniqueIds are not above the Front Desk's own cursor), never one
-  /// after an older, further cursor that would skip records. Returns true for every part taken,
-  /// whole request or not, so the platform answers each part with success.
+  /// dropped. Also refused, with the request so far dropped: a part that
+  /// takes the joined bytes past [kMaxPageRequestBytes], and a write at
+  /// offset 0 that does not parse but ends in `}` (a whole request, but a
+  /// malformed one; a first part of a long request cannot end in `}`).
+  ///
+  /// While the joined bytes parse as a page request, the cursor is theirs;
+  /// whenever they do not (from the first part of a long request until the
+  /// last, after a part appended to a request that had parsed, and after a
+  /// refused part), the device has no cursor, so a read serves the first
+  /// page: a request that never arrives whole can then only give a page the
+  /// Front Desk rejects (its uniqueIds are not above the Front Desk's own
+  /// cursor), never one after an older, further cursor that would skip
+  /// records. Returns true for every part taken, whole request or not, so
+  /// the platform answers each part with success.
   bool handleWrite(String deviceId, int offset, List<int> bytes) {
     final List<int>? joined = _writeParts[deviceId];
+    final List<int> parts;
     if (offset == 0) {
-      _writeParts[deviceId] = List<int>.of(bytes);
-      _cursors.remove(deviceId);
+      parts = List<int>.of(bytes);
     } else if (joined != null && offset == joined.length) {
-      joined.addAll(bytes);
+      parts = joined..addAll(bytes);
     } else {
-      _writeParts.remove(deviceId);
-      _cursors.remove(deviceId);
-      return false;
+      return _refuse(deviceId);
     }
-    final String? after = parsePageRequest(_writeParts[deviceId]!);
-    if (after != null) _cursors[deviceId] = after;
+    if (parts.length > kMaxPageRequestBytes) return _refuse(deviceId);
+
+    final String? after = parsePageRequest(parts);
+    if (after == null && offset == 0 && parts.isNotEmpty && parts.last == _closingBrace) {
+      return _refuse(deviceId);
+    }
+    _writeParts[deviceId] = parts;
+    if (after != null) {
+      _cursors[deviceId] = after;
+    } else {
+      _cursors.remove(deviceId);
+    }
     return true;
+  }
+
+  static const int _closingBrace = 0x7d; // `}`
+
+  // Refuse a part: drop the request so far and the cursor.
+  bool _refuse(String deviceId) {
+    _writeParts.remove(deviceId);
+    _cursors.remove(deviceId);
+    return false;
   }
 
   /// The whole page a read of C by [deviceId] at [offset] is served from

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -46,12 +47,18 @@ class FakeFrontDeskBle implements BleService {
   /// What each Step 3 read returned, in order
   final List<List<PosterRequest>> reads = <List<PosterRequest>>[];
 
+  /// When set, the next Step 3 read waits for it before reading (it is used once)
+  Completer<void>? holdNextRead;
+
   @override
   Future<List<PosterRequest>> readFullQueueSync() async {
     events.add('step 3: paged read');
     readsInFlight++;
     mostReadsInFlight = readsInFlight > mostReadsInFlight ? readsInFlight : mostReadsInFlight;
     try {
+      final Completer<void>? hold = holdNextRead;
+      holdNextRead = null;
+      if (hold != null) await hold.future;
       final List<PosterRequest> read = await readAllPages(write: radio.write, read: radio.read);
       reads.add(read);
       return read;
@@ -176,11 +183,12 @@ void main() {
     }
   });
 
-  SyncService frontDeskSync(FakeFrontDeskBle ble) => SyncService(
+  SyncService frontDeskSync(FakeFrontDeskBle ble, {Duration? waitLimit}) => SyncService(
         bleService: ble,
         connectionProvider: BleConnectionProvider(),
         persistenceService: hive.persistenceService,
         frontDeskProvider: frontDesk,
+        handshakeWaitLimit: waitLimit ?? SyncService.defaultHandshakeWaitLimit,
       );
 
   // Work order criterion 4: a drop part-way fails Step 3 through the real
@@ -286,5 +294,64 @@ void main() {
     final List<PosterRequest> audit = hive.persistenceService.getAllDeliveredAudit();
     expect(audit, hasLength(10));
     expect(idsOf(audit), idsOf(backOffice.getFulfilledRequests()));
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  // Review round 2, finding 2: at most one handshake waits behind the running
+  // one. Three calls while none has finished make two runs: the first, then
+  // one that the second and third share.
+  test('three overlapping handshakes make two runs; the second and third share one', () async {
+    await seedBackOffice(fulfilled: 6, queued: <PosterRequest>[make.active()]);
+
+    final StandInRadio radio = StandInRadio(serverOverBackOffice(), mtu: 185);
+    radio.beforeWrite = (_) => Future<void>.delayed(const Duration(milliseconds: 5));
+    final FakeFrontDeskBle ble = FakeFrontDeskBle(radio);
+    final SyncService sync = frontDeskSync(ble);
+
+    final Future<bool> first = sync.executeReconnectionHandshake();
+    final Future<bool> second = sync.executeReconnectionHandshake();
+    final Future<bool> third = sync.executeReconnectionHandshake();
+
+    expect(identical(second, third), isTrue);
+    expect(await Future.wait(<Future<bool>>[first, second, third]), <bool>[true, true, true]);
+    expect(ble.events, <String>['step 3: paged read', 'step 3: paged read']);
+    expect(ble.mostReadsInFlight, 1);
+    expect(ble.reads, hasLength(2));
+    final Set<String> wholeList = idsOf(backOffice.getFullQueueState());
+    for (final List<PosterRequest> read in ble.reads) {
+      expect(idsOf(read), wholeList);
+    }
+
+    // With nothing running, the next call runs at once and alone.
+    expect(await sync.executeReconnectionHandshake(), isTrue);
+    expect(ble.reads, hasLength(3));
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  // Review round 2, finding 2: a running handshake that never finishes does
+  // not block the next one past the wait limit (here 50 ms, 10 minutes in the app).
+  test('a waiting handshake runs anyway once the running one passes the wait limit', () async {
+    await seedBackOffice(fulfilled: 5, queued: <PosterRequest>[make.active()]);
+
+    final StandInRadio radio = StandInRadio(serverOverBackOffice(), mtu: 185);
+    final FakeFrontDeskBle ble = FakeFrontDeskBle(radio);
+    final Completer<void> hung = Completer<void>();
+    ble.holdNextRead = hung; // the first handshake's Step 3 never returns
+    final SyncService sync =
+        frontDeskSync(ble, waitLimit: const Duration(milliseconds: 50));
+    expect(SyncService.defaultHandshakeWaitLimit, const Duration(minutes: 10));
+
+    bool firstDone = false;
+    final Future<bool> first = sync.executeReconnectionHandshake()..then((_) => firstDone = true);
+    final Future<bool> second = sync.executeReconnectionHandshake();
+
+    expect(await second, isTrue);
+    expect(firstDone, isFalse);
+    expect(ble.reads, hasLength(1));
+    expect(idsOf(ble.reads.single), idsOf(backOffice.getFullQueueState()));
+    expect(idsOf(hive.persistenceService.getAllDeliveredAudit()),
+        idsOf(backOffice.getFulfilledRequests()));
+
+    // Let the hung one end, so nothing is left running after the test.
+    hung.complete();
+    expect(await first, isTrue);
   }, timeout: const Timeout(Duration(seconds: 30)));
 }

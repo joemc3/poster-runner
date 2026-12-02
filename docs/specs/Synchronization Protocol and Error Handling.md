@@ -20,6 +20,8 @@ When the Back Office (Server) and Front Desk (Client) successfully re-establish 
 
 One handshake runs at a time on each device. A connect while a handshake is still running (a quick drop and reconnect) does not start a second one beside it: it waits for the running one to finish, then runs its own from Step 1. Two Step 3 reads at once would share the one page cursor the Back Office keeps for the device, and one of them could skip records yet still look complete.
 
+At most one handshake waits. A further connect while one is already waiting joins the waiting one and gets its result: one run after the running one covers every connect made in the meantime. A waiting handshake waits at most 10 minutes for the running one; if that has not finished by then (a hung read, for example), the waiting one runs anyway, so one handshake that never finishes cannot block every later one. A handshake normally takes seconds, so the limit is only a backstop.
+
 #### Step 1: Front Desk Pushes Unsynced Requests (Client $\to$ Server)
 
 The Front Desk prioritizes sending any requests that were created while offline.
