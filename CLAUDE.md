@@ -34,6 +34,15 @@ gh issue list --label task
 
 ## Essential Commands
 
+### Check and tidy (repository root)
+
+```bash
+make check   # flutter analyze, then flutter test, in app/; must exit 0 before a commit is called green
+make tidy    # stops whatever a session here started (the macOS app run from app/build); says so when nothing is running
+```
+
+`make check` is the one check command for this repository. `make tidy` is the cleanup step at the end of every session; this project uses no containers or shared data, so it only stops local processes.
+
 ### Development
 ```bash
 # Navigate to the Flutter app directory
