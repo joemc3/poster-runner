@@ -27,8 +27,10 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 - **BleInitializer** - Role-based BLE setup
 
 ### 4. Data Layer (Models)
-- **PosterRequest** - Core data model (6 fields: uniqueId, posterNumber, status, timestampSent, timestampPulled, isSynced)
+- **PosterRequest** - Core data model (6 fields: uniqueId, posterNumber, status, timestampSent, timestampPulled, isSynced; plus local-only releasedToBadge, orderId, posterTitle, source, never sent over BLE)
 - **RequestStatus** - Enum (sent, pending, fulfilled)
+- **RequestSource** - Enum (frontDesk, scan), local only
+- **ReviewItem** / **ReviewKind** - Problem scans for the Back Office needs-review list, local only
 - Hive type adapters for persistence
 - JSON serialization for BLE transmission
 
@@ -92,6 +94,7 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 - **delivered_audit** - Front Desk delivered audit (synced from Back Office)
 - **active_queue** - Back Office queue of received, not yet fulfilled requests (survives restart)
 - **fulfilled_requests** - Back Office fulfilled requests
+- **needs_review** - Back Office problem scans for staff to review by hand
 - **app_preferences** - Theme and app settings
 
 ### Persistence Patterns
@@ -111,7 +114,7 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 
 ### Back Office: Fulfill Request
 1. User marks fulfilled → BackOfficeProvider
-2. Update request: `status: fulfilled`, `timestampPulled: now`, `isSynced: false`
+2. Shared release step (`release`, used by PULL and by scans): `status: fulfilled`, `timestampPulled: now`, `isSynced: false`, plus local `releasedToBadge`, `orderId`, `posterTitle`, `source`
 3. Persist to `fulfilled_requests` box, then remove from `active_queue` box
 4. Transmit via BLE Queue Status Characteristic
 5. On success: Update `isSynced: true`

@@ -486,6 +486,8 @@ app/lib/
 ├── models/
 │   ├── poster_request.dart            # PosterRequest data model (✅ Complete)
 │   ├── poster_request.g.dart          # Generated Hive adapters (✅ Complete)
+│   ├── review_item.dart               # Needs-review item model (local only)
+│   ├── review_item.g.dart             # Generated Hive adapters
 │   └── mock_data.dart                 # Mock data generator (✅ Complete)
 ├── providers/
 │   ├── theme_provider.dart            # Theme management (✅ Complete)

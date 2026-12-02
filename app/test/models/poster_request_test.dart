@@ -1,0 +1,148 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
+
+import 'package:app/models/poster_request.dart';
+import 'package:app/models/review_item.dart';
+
+import '../helpers/hive_test_helper.dart';
+
+const String badgeText = 'BEGIN:VCARD;FN:Ada Lovelace;EMAIL:ada@example.org;END:VCARD';
+
+PosterRequest fullRecord() {
+  return PosterRequest(
+    uniqueId: 'id-1',
+    posterNumber: 'A457',
+    timestampSent: DateTime.utc(2026, 12, 2, 9),
+    timestampPulled: DateTime.utc(2026, 12, 2, 9, 30),
+    status: RequestStatus.fulfilled,
+    isSynced: false,
+    releasedToBadge: badgeText,
+    orderId: 'ORDER-77',
+    posterTitle: 'Graphene at scale',
+    source: RequestSource.scan,
+  );
+}
+
+void main() {
+  group('PosterRequest wire format', () {
+    test('toJson keeps exactly its keys and carries no local-only field', () {
+      final Map<String, dynamic> json = fullRecord().toJson();
+      expect(json.keys.toSet(), <String>{
+        'uniqueId',
+        'posterNumber',
+        'timestampSent',
+        'timestampPulled',
+        'status',
+      });
+      expect(json.toString(), isNot(contains(badgeText)));
+      expect(json.toString(), isNot(contains('ORDER-77')));
+      expect(json.toString(), isNot(contains('Graphene at scale')));
+    });
+
+    test('toRequestCharacteristicJson keeps exactly its keys', () {
+      final Map<String, dynamic> json = fullRecord().toRequestCharacteristicJson();
+      expect(json.keys.toSet(), <String>{'uniqueId', 'posterNumber', 'timestampSent'});
+      expect(json.toString(), isNot(contains(badgeText)));
+    });
+
+    test('toQueueStatusJson keeps exactly its keys', () {
+      final Map<String, dynamic> json = fullRecord().toQueueStatusJson();
+      expect(json.keys.toSet(), <String>{'uniqueId', 'status', 'timestampPulled'});
+      expect(json.toString(), isNot(contains(badgeText)));
+    });
+  });
+
+  group('PosterRequest value semantics', () {
+    test('copyWith sets the new fields and keeps them when not given', () {
+      final PosterRequest base = PosterRequest(
+        uniqueId: 'id-1',
+        posterNumber: 'A457',
+        timestampSent: DateTime.utc(2026, 12, 2, 9),
+        status: RequestStatus.pending,
+      );
+      final PosterRequest updated = base.copyWith(
+        releasedToBadge: 'BADGE-1',
+        orderId: 'ORDER-1',
+        posterTitle: 'Title',
+        source: RequestSource.frontDesk,
+      );
+      expect(updated.releasedToBadge, 'BADGE-1');
+      expect(updated.orderId, 'ORDER-1');
+      expect(updated.posterTitle, 'Title');
+      expect(updated.source, RequestSource.frontDesk);
+
+      final PosterRequest kept = updated.copyWith(status: RequestStatus.fulfilled);
+      expect(kept.releasedToBadge, 'BADGE-1');
+      expect(kept.source, RequestSource.frontDesk);
+    });
+
+    test('equality and hashCode include the new fields', () {
+      expect(fullRecord(), fullRecord());
+      expect(fullRecord().hashCode, fullRecord().hashCode);
+      expect(fullRecord().copyWith(releasedToBadge: 'OTHER'), isNot(fullRecord()));
+      expect(fullRecord().copyWith(source: RequestSource.frontDesk), isNot(fullRecord()));
+    });
+  });
+
+  group('Hive round trip', () {
+    late HiveTestEnvironment hive;
+
+    setUp(() async {
+      hive = await HiveTestEnvironment.create();
+    });
+
+    tearDown(() async {
+      await hive.dispose();
+    });
+
+    test('a PosterRequest with every new field set survives a restart', () async {
+      await hive.persistenceService.saveFulfilledRequest(fullRecord());
+      await hive.restart();
+
+      expect(hive.persistenceService.getFulfilledRequest('id-1'), fullRecord());
+    });
+
+    test('a PosterRequest with the new fields null survives a restart', () async {
+      final PosterRequest plain = PosterRequest(
+        uniqueId: 'id-2',
+        posterNumber: 'B211',
+        timestampSent: DateTime.utc(2026, 12, 2, 9),
+        status: RequestStatus.sent,
+        isSynced: true,
+      );
+      await hive.persistenceService.saveQueuedRequest(plain);
+      await hive.restart();
+
+      final PosterRequest? restored = hive.persistenceService.getQueuedRequest('id-2');
+      expect(restored, plain);
+      expect(restored?.releasedToBadge, isNull);
+      expect(restored?.orderId, isNull);
+      expect(restored?.posterTitle, isNull);
+      expect(restored?.source, isNull);
+    });
+
+    test('a ReviewItem survives a restart', () async {
+      final ReviewItem item = ReviewItem(
+        id: 'review-1',
+        kind: ReviewKind.alreadyReleased,
+        scanText: 'POSTER|A457|ORDER-77',
+        scannedAt: DateTime.utc(2026, 12, 2, 10),
+        posterNumber: 'A457',
+        earlierReleaseAt: DateTime.utc(2026, 12, 2, 9, 30),
+        earlierReleaseBadge: 'BADGE-1',
+      );
+      await hive.persistenceService.saveReviewItem(item);
+      await hive.restart();
+
+      final List<ReviewItem> restored = hive.persistenceService.getAllReviewItems();
+      expect(restored, <ReviewItem>[item]);
+      expect(Hive.box<ReviewItem>('needs_review').get('review-1'), item);
+    });
+  });
+
+  test('every ReviewKind has a display label', () {
+    for (final ReviewKind kind in ReviewKind.values) {
+      expect(kind.label, isNotEmpty);
+    }
+  });
+}

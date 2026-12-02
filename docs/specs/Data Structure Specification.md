@@ -13,6 +13,19 @@ This object serves as the single source of truth for a poster's status throughou
 |`timestampSent`|`DateTime` (ISO 8601)|**Yes**|The exact moment the request was submitted by the Front Desk. **Used for Queue sorting.**|Both|
 |`timestampPulled`|`DateTime` (ISO 8601)|No|The exact moment the Back Office marked the poster as **PULLED/FULFILLED**. Used for Audit sorting.|Back Office|
 |`isSynced`|`Boolean`|**Yes**|**Local Field.** Indicates if the current state of this request has been successfully transmitted to the paired device via BLE.|Both (Local)|
+|`releasedToBadge`|`String`|No|**Local Field.** Raw text of the badge scanned when the poster was released, stored as-is with no lookup. Null for records released without a badge and for records not yet released.|Back Office (Local)|
+|`orderId`|`String`|No|**Local Field.** Order ID read from the poster barcode. Used to match a scanned poster to a queued request.|Back Office (Local)|
+|`posterTitle`|`String`|No|**Local Field.** Poster title read from the poster barcode. Display only.|Back Office (Local)|
+|`source`|`String` (Enum, see `RequestSource`)|No|**Local Field.** Where the record came from: `frontDesk` (received over Characteristic A) or `scan` (a poster released by scan that was not in the queue). Null for records stored before this field existed.|Back Office (Local)|
+
+**Local fields are never transmitted.** `isSynced`, `releasedToBadge`, `orderId`, `posterTitle` and `source` are stored in Hive only. They are not part of any BLE payload (see Section 3), so badge text never leaves the Back Office device. The Hive field indexes are 0 to 5 for the original fields and 6 to 9 for `releasedToBadge`, `orderId`, `posterTitle` and `source`; the new fields are nullable, so records stored before they existed still load.
+
+#### `RequestSource` Enumeration (local only)
+
+|**Value**|**Meaning**|
+|---|---|
+|`frontDesk`|Received from Front Desk over Request Characteristic (A).|
+|`scan`|Created on Back Office by a poster scan for a poster that was not in the queue. Gets a fresh `uniqueId`, the normalized poster number (`trim().toUpperCase()`) and `timestampSent` set to the scan time.|
 
 ---
 
@@ -36,7 +49,31 @@ When transmitting data over the BLE characteristics:
     
 - **Queue Status Characteristic (B):** The Back Office will serialize the **`uniqueId`**, the new **`status`** (`PULLED`), and **`timestampPulled`** for the status update.
     
-- **Full Queue Sync Characteristic (C):** The Back Office will send a compressed array of **all** `PosterRequest` objects for the day, including all fields.
+- **Full Queue Sync Characteristic (C):** The Back Office will send an array of **all** `PosterRequest` objects for the day (active and fulfilled), each serialized with `uniqueId`, `posterNumber`, `timestampSent`, `timestampPulled` and `status`. Local fields are excluded.
+
+None of the local fields (`isSynced`, `releasedToBadge`, `orderId`, `posterTitle`, `source`) is serialized on any characteristic.
     
 
 This structure is concise and provides all the necessary data points for the application's required sorting and auditing features.
+
+---
+
+### 4. `ReviewItem` Object (Back Office, local only)
+
+A problem scan that Back Office staff must look at by hand. The runner usually cannot see the Back Office screen, so every scan that does not lead to a clean release is recorded as a `ReviewItem`. Items are cleared by hand. Stored in the `needs_review` Hive box (see the Local Persistence Specification); never transmitted over BLE.
+
+|**Field Name**|**Data Type**|**Required**|**Description**|
+|---|---|---|---|
+|`id`|`String` (UUID)|**Yes**|Unique identifier; the Hive box key.|
+|`kind`|`ReviewKind` (Enum)|**Yes**|Why the scan needs review (see below).|
+|`scanText`|`String`|**Yes**|The raw scan text, exactly as received.|
+|`scannedAt`|`DateTime`|**Yes**|When the scan was received.|
+|`posterNumber`|`String`|No|Poster number, when the scan was a poster.|
+|`earlierReleaseAt`|`DateTime`|No|For `alreadyReleased`: when the poster was released earlier.|
+|`earlierReleaseBadge`|`String`|No|For `alreadyReleased`: the badge it was released to earlier.|
+
+|**`ReviewKind` Value**|**Meaning**|
+|---|---|
+|`posterWithoutBadge`|A poster was scanned with no badge waiting. It was not released.|
+|`badgeTimedOut`|A badge was scanned but no poster followed before the timeout.|
+|`alreadyReleased`|A poster was scanned that had already been released. No second release.|

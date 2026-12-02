@@ -23,13 +23,17 @@ class PosterRequestAdapter extends TypeAdapter<PosterRequest> {
       timestampPulled: fields[3] as DateTime?,
       status: fields[4] as RequestStatus,
       isSynced: fields[5] as bool,
+      releasedToBadge: fields[6] as String?,
+      orderId: fields[7] as String?,
+      posterTitle: fields[8] as String?,
+      source: fields[9] as RequestSource?,
     );
   }
 
   @override
   void write(BinaryWriter writer, PosterRequest obj) {
     writer
-      ..writeByte(6)
+      ..writeByte(10)
       ..writeByte(0)
       ..write(obj.uniqueId)
       ..writeByte(1)
@@ -41,7 +45,15 @@ class PosterRequestAdapter extends TypeAdapter<PosterRequest> {
       ..writeByte(4)
       ..write(obj.status)
       ..writeByte(5)
-      ..write(obj.isSynced);
+      ..write(obj.isSynced)
+      ..writeByte(6)
+      ..write(obj.releasedToBadge)
+      ..writeByte(7)
+      ..write(obj.orderId)
+      ..writeByte(8)
+      ..write(obj.posterTitle)
+      ..writeByte(9)
+      ..write(obj.source);
   }
 
   @override
@@ -95,6 +107,45 @@ class RequestStatusAdapter extends TypeAdapter<RequestStatus> {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is RequestStatusAdapter &&
+          runtimeType == other.runtimeType &&
+          typeId == other.typeId;
+}
+
+class RequestSourceAdapter extends TypeAdapter<RequestSource> {
+  @override
+  final int typeId = 4;
+
+  @override
+  RequestSource read(BinaryReader reader) {
+    switch (reader.readByte()) {
+      case 0:
+        return RequestSource.frontDesk;
+      case 1:
+        return RequestSource.scan;
+      default:
+        return RequestSource.frontDesk;
+    }
+  }
+
+  @override
+  void write(BinaryWriter writer, RequestSource obj) {
+    switch (obj) {
+      case RequestSource.frontDesk:
+        writer.writeByte(0);
+        break;
+      case RequestSource.scan:
+        writer.writeByte(1);
+        break;
+    }
+  }
+
+  @override
+  int get hashCode => typeId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RequestSourceAdapter &&
           runtimeType == other.runtimeType &&
           typeId == other.typeId;
 }

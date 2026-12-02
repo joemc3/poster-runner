@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:uuid/uuid.dart';
+
 import '../models/poster_request.dart';
+import '../models/review_item.dart';
 import '../services/persistence_service.dart';
 import '../services/sync_service.dart';
 
@@ -17,10 +20,14 @@ import '../services/sync_service.dart';
 /// 1. Provider receives requests via BLE Request Characteristic (A) from SyncService
 /// 2. Provider saves each request to Hive (active_queue box), then adds it to the
 ///    in-memory active queue
-/// 3. User pulls request via Live Queue screen
-/// 4. Provider marks as fulfilled, saves to Hive (fulfilled_requests box), and
-///    removes it from the active_queue box
+/// 3. User pulls request via Live Queue screen (or, from Stage 2, scans badge and poster)
+/// 4. The shared [release] step marks it fulfilled, saves it to Hive
+///    (fulfilled_requests box), and removes it from the active_queue box
 /// 5. Provider transmits status update via BLE Queue Status Characteristic (B) using SyncService
+///
+/// Release lookup and the release itself are separate: [findQueuedMatch] and
+/// [findEarlierRelease] find records, [release] and [releaseUnqueued] release them.
+/// Problem scans are kept as [ReviewItem]s in the needs_review box.
 ///
 /// The active queue is loaded from the active_queue box when the provider starts,
 /// so it survives a Back Office restart.
@@ -120,7 +127,7 @@ class BackOfficeProvider extends ChangeNotifier {
       final request = PosterRequest.fromJsonSynced(
         bleMessage,
         isSynced: true, // Received via BLE
-      );
+      ).copyWith(source: RequestSource.frontDesk); // Local only, not on the wire
 
       // Check for duplicate uniqueId
       final isDuplicate = _activeQueue.any((r) => r.uniqueId == request.uniqueId);
@@ -145,27 +152,122 @@ class BackOfficeProvider extends ChangeNotifier {
 
   /// Fulfill a request (mark as pulled)
   ///
-  /// Called when Back Office user presses "PULL" button.
-  /// Updates request status, saves to fulfilled_requests box,
-  /// removes from active queue, and transmits status update via BLE.
-  Future<bool> fulfillRequest(PosterRequest request) async {
+  /// Called when Back Office user presses "PULL" button. A thin wrapper over
+  /// [release], so PULL and the scanner share one release step. [badge] is
+  /// optional for now; Stage 2 makes PULL require a waiting badge.
+  ///
+  /// Returns true when the fulfilled record was saved.
+  Future<bool> fulfillRequest(PosterRequest request, {String? badge}) async {
+    final PosterRequest? released = await release(request, badge: badge);
+    return released != null;
+  }
+
+  /// Normalize a poster number the same way Front Desk does
+  static String normalizePosterNumber(String posterNumber) {
+    return posterNumber.trim().toUpperCase();
+  }
+
+  /// Records among [records] that match a poster scan
+  ///
+  /// When [orderId] is given, records with that order ID win; otherwise (or
+  /// when none has it) records match on the normalized poster number.
+  List<PosterRequest> _matching(
+    Iterable<PosterRequest> records,
+    String posterNumber, {
+    String? orderId,
+  }) {
+    final String? wantedOrder = orderId?.trim();
+    if (wantedOrder != null && wantedOrder.isNotEmpty) {
+      final List<PosterRequest> byOrder = records
+          .where((PosterRequest r) => r.orderId?.trim() == wantedOrder)
+          .toList();
+      if (byOrder.isNotEmpty) {
+        return byOrder;
+      }
+    }
+    final String wanted = normalizePosterNumber(posterNumber);
+    return records
+        .where((PosterRequest r) => normalizePosterNumber(r.posterNumber) == wanted)
+        .toList();
+  }
+
+  /// Find the queued request a poster scan releases
+  ///
+  /// Matches on [orderId] first when given, else on the normalized poster
+  /// number. Among several matches, the oldest by timestampSent wins.
+  /// Returns null when nothing in the queue matches.
+  PosterRequest? findQueuedMatch(String posterNumber, {String? orderId}) {
+    final List<PosterRequest> matches = _matching(_activeQueue, posterNumber, orderId: orderId);
+    if (matches.isEmpty) {
+      return null;
+    }
+    matches.sort((PosterRequest a, PosterRequest b) => a.timestampSent.compareTo(b.timestampSent));
+    return matches.first;
+  }
+
+  /// Find the most recent earlier release of a poster
+  ///
+  /// Same matching as [findQueuedMatch], over the fulfilled records. Returns the
+  /// one with the latest timestampPulled, or null when the poster was never released.
+  PosterRequest? findEarlierRelease(String posterNumber, {String? orderId}) {
+    final List<PosterRequest> matches = _matching(
+      getFulfilledRequests(),
+      posterNumber,
+      orderId: orderId,
+    );
+    if (matches.isEmpty) {
+      return null;
+    }
+    final DateTime epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    matches.sort(
+      (PosterRequest a, PosterRequest b) =>
+          (b.timestampPulled ?? epoch).compareTo(a.timestampPulled ?? epoch),
+    );
+    return matches.first;
+  }
+
+  /// Release a poster: the one step PULL and the scanner share
+  ///
+  /// Builds the fulfilled copy of [record] (status fulfilled, timestampPulled
+  /// [now] or the current time, isSynced false, releasedToBadge [badge], and
+  /// [orderId]/[posterTitle] when given, else the record's own). Saves it to the
+  /// fulfilled_requests box first (write-immediately), removes the request from
+  /// the active_queue box and the in-memory queue, sends the status update on
+  /// Characteristic B when a sync service is set (payload unchanged; no new
+  /// field goes over BLE), and notifies listeners.
+  ///
+  /// Returns the saved record, or null if it could not be saved.
+  Future<PosterRequest?> release(
+    PosterRequest record, {
+    required String? badge,
+    String? orderId,
+    String? posterTitle,
+    DateTime? now,
+  }) async {
     try {
-      // Create fulfilled version of the request
-      final fulfilledRequest = request.copyWith(
+      final PosterRequest fulfilledRequest = PosterRequest(
+        uniqueId: record.uniqueId,
+        posterNumber: record.posterNumber,
+        timestampSent: record.timestampSent,
+        timestampPulled: now ?? DateTime.now(),
         status: RequestStatus.fulfilled,
-        timestampPulled: DateTime.now(),
         isSynced: false, // Not yet transmitted via BLE
+        releasedToBadge: badge,
+        orderId: orderId ?? record.orderId,
+        posterTitle: posterTitle ?? record.posterTitle,
+        source: record.source ?? RequestSource.frontDesk,
       );
 
-      // Save to persistent storage (write-immediately pattern)
+      // Save to persistent storage first (write-immediately pattern)
       await _persistenceService.saveFulfilledRequest(fulfilledRequest);
 
       // The fulfilled record is safe, so drop the request from the stored queue
-      await _persistenceService.removeQueuedRequest(request.uniqueId);
+      await _persistenceService.removeQueuedRequest(record.uniqueId);
+      _activeQueue.removeWhere((PosterRequest r) => r.uniqueId == record.uniqueId);
 
       // Transmit status update to Front Desk via BLE (if connected)
       if (_syncService != null) {
-        final success = await _syncService!.sendStatusUpdate(fulfilledRequest);
+        final bool success = await _syncService!.sendStatusUpdate(fulfilledRequest);
         if (!success) {
           debugPrint(
             '[Back Office Provider] BLE transmission failed - status update queued for sync',
@@ -176,14 +278,95 @@ class BackOfficeProvider extends ChangeNotifier {
         debugPrint('[Back Office Provider] No sync service - offline mode');
       }
 
-      // Remove from active queue
-      _activeQueue.removeWhere((r) => r.uniqueId == request.uniqueId);
-
       _notifyQueueChanged();
+      notifyListeners();
+      return fulfilledRequest;
+    } catch (e) {
+      debugPrint('Error releasing request ${record.uniqueId}: $e');
+      return null;
+    }
+  }
+
+  /// Release a poster that is not in the queue
+  ///
+  /// Leaving inventory is what counts, so the poster becomes a new record: a
+  /// fresh uniqueId, the normalized poster number, timestampSent [scannedAt]
+  /// (or now), and source [RequestSource.scan]. It then goes through [release].
+  Future<PosterRequest?> releaseUnqueued(
+    String posterNumber, {
+    required String badge,
+    String? orderId,
+    String? posterTitle,
+    DateTime? scannedAt,
+  }) {
+    final DateTime now = DateTime.now();
+    final PosterRequest record = PosterRequest(
+      uniqueId: const Uuid().v4(),
+      posterNumber: normalizePosterNumber(posterNumber),
+      timestampSent: scannedAt ?? now,
+      status: RequestStatus.pending,
+      isSynced: false,
+      orderId: orderId,
+      posterTitle: posterTitle,
+      source: RequestSource.scan,
+    );
+    return release(record, badge: badge, now: now);
+  }
+
+  // ============================================================================
+  // NEEDS-REVIEW LIST
+  // ============================================================================
+
+  /// Review items, newest scan first
+  List<ReviewItem> get reviewItems {
+    final List<ReviewItem> items = _persistenceService.getAllReviewItems();
+    items.sort((ReviewItem a, ReviewItem b) => b.scannedAt.compareTo(a.scannedAt));
+    return items;
+  }
+
+  /// Number of review items waiting
+  int get reviewCount => _persistenceService.getReviewCount();
+
+  /// Add a review item (saved before listeners are notified)
+  ///
+  /// Returns true when the item was saved.
+  Future<bool> addReviewItem(ReviewItem item) async {
+    try {
+      await _persistenceService.saveReviewItem(item);
       notifyListeners();
       return true;
     } catch (e) {
-      debugPrint('Error fulfilling request: $e');
+      debugPrint('Error adding review item ${item.id}: $e');
+      return false;
+    }
+  }
+
+  /// Remove one review item by id
+  ///
+  /// Returns true when an item was found and removed.
+  Future<bool> removeReviewItem(String id) async {
+    try {
+      final bool removed = await _persistenceService.deleteReviewItem(id);
+      if (removed) {
+        notifyListeners();
+      }
+      return removed;
+    } catch (e) {
+      debugPrint('Error removing review item $id: $e');
+      return false;
+    }
+  }
+
+  /// Clear every review item
+  ///
+  /// Returns true when the list was cleared.
+  Future<bool> clearReviewItems() async {
+    try {
+      await _persistenceService.clearAllReviewItems();
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('Error clearing review items: $e');
       return false;
     }
   }

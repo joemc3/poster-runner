@@ -214,6 +214,14 @@ The entire application revolves around a single data structure: `PosterRequest` 
 - `timestampSent` (DateTime): When request was submitted
 - `timestampPulled` (DateTime?): When marked as fulfilled
 - `isSynced` (bool): Whether current state has been transmitted via BLE
+- `releasedToBadge` (String?): Raw badge text scanned at release (local only)
+- `orderId` (String?): Order ID from the poster barcode (local only)
+- `posterTitle` (String?): Poster title from the poster barcode (local only)
+- `source` (RequestSource?): `frontDesk` or `scan` (local only)
+
+The last four (and `isSynced`) are never sent over BLE; the wire format is unchanged.
+
+**Review items:** `ReviewItem` (`lib/models/review_item.dart`) records a problem scan (`ReviewKind`: posterWithoutBadge, badgeTimedOut, alreadyReleased) in the `needs_review` box. Local only.
 
 **Serialization Capabilities:**
 - `toJson()` / `fromJson()`: Full object serialization for storage and transmission
@@ -222,7 +230,7 @@ The entire application revolves around a single data structure: `PosterRequest` 
 - `fromJsonSynced()`: Factory constructor with explicit sync state control
 
 **Hive Integration:**
-- Type adapters defined with annotations (typeId: 0 for PosterRequest, typeId: 1 for RequestStatus)
+- Type adapters defined with annotations (typeId: 0 PosterRequest, 1 RequestStatus, 2 ReviewItem, 3 ReviewKind, 4 RequestSource)
 - Run `flutter pub run build_runner build` to generate adapter code
 - Box key uses `uniqueId` field for fast lookups
 
@@ -267,6 +275,7 @@ The entire application revolves around a single data structure: `PosterRequest` 
 **Hive Boxes:**
 - `active_queue` - Back Office queue of received, not yet fulfilled requests (survives restart)
 - `fulfilled_requests` - Back Office fulfilled requests
+- `needs_review` - Back Office problem scans for staff to review by hand
 - `submitted_requests` - Front Desk submitted requests
 - `delivered_audit` - Front Desk delivered audit (synced from Back Office)
 - `app_preferences` - Theme and app settings
@@ -299,12 +308,12 @@ The PosterRequest model uses field names that align with the Data Structure Spec
 **JSON Serialization Approach:**
 - Manual serialization (no json_serializable or freezed) for maximum control over BLE payload format
 - DateTime objects serialized to ISO 8601 strings for standard compliance
-- `isSynced` field intentionally excluded from JSON (local-only field)
+- `isSynced`, `releasedToBadge`, `orderId`, `posterTitle` and `source` intentionally excluded from JSON (local-only fields)
 - Specialized methods (`toRequestCharacteristicJson`, `toQueueStatusJson`) for BLE characteristics
 
 **Hive Type Adapter Strategy:**
 - Annotations-based approach using hive_generator for compile-time safety
-- Type IDs: 0 (PosterRequest), 1 (RequestStatus)
+- Type IDs: 0 (PosterRequest), 1 (RequestStatus), 2 (ReviewItem), 3 (ReviewKind), 4 (RequestSource)
 - Generate adapters with: `flutter pub run build_runner build`
 - Required before first app run after cloning repository
 
@@ -380,6 +389,8 @@ app/lib/
 ├── models/
 │   ├── poster_request.dart            # PosterRequest data model (✅ Complete)
 │   ├── poster_request.g.dart          # Generated Hive adapters (✅ Complete)
+│   ├── review_item.dart               # Needs-review item model (local only)
+│   ├── review_item.g.dart             # Generated Hive adapters
 │   └── mock_data.dart                 # Mock data generator (✅ Complete)
 ├── theme/
 │   └── app_theme.dart                 # Theme configuration (✅ Complete)
@@ -669,7 +680,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - **Use `flutter-ui-builder` agent for UI work**
 
 **Data Layer (Models & Serialization):** ✅ FULLY IMPLEMENTED
-- `PosterRequest` model complete with all 6 fields including `isSynced`
+- `PosterRequest` model complete with its 6 core fields plus 4 local-only release fields
 - Full JSON serialization (toJson/fromJson) implemented
 - Specialized BLE serialization methods (toRequestCharacteristicJson, toQueueStatusJson)
 - Hive type adapter annotations in place (requires code generation)
@@ -719,9 +730,13 @@ This project has specialized agents configured in `.claude/agents/` to help with
 ### Current Test Coverage
 
 **Implemented Tests:**
-- `test/widget_test.dart` - Single smoke test verifying app launches with role selection
+- `test/widget_test.dart` - Smoke test verifying app launches with role selection
+- `test/providers/back_office_provider_test.dart` - Back Office active queue persistence across restarts
+- `test/providers/release_path_test.dart` - Shared release step (PULL and scan), queue matching, earlier releases, needs-review list, badge text kept off BLE
+- `test/models/poster_request_test.dart` - Wire-format key sets, value semantics, Hive round trips (PosterRequest, ReviewItem)
+- `test/helpers/hive_test_helper.dart` - Hive in a temporary directory, with restart
 
-**Test Coverage:** Minimal (~5%) - Only basic app initialization is tested
+**Test Coverage:** Low - models, Back Office provider and persistence; no BLE or screen tests yet
 
 ### Critical Test Scenarios (To Be Implemented)
 

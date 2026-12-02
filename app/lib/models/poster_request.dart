@@ -68,6 +68,34 @@ class PosterRequest {
   @HiveField(5)
   final bool isSynced;
 
+  /// Raw text of the badge scanned when this poster was released (local only)
+  ///
+  /// Stored exactly as scanned, with no lookup. Null for records released
+  /// without a badge (before scan-to-release) and for records not yet released.
+  /// Never transmitted over BLE.
+  @HiveField(6)
+  final String? releasedToBadge;
+
+  /// Order ID read from the poster barcode, when known (local only)
+  ///
+  /// Used to match a scanned poster to a queued request. Never transmitted over BLE.
+  @HiveField(7)
+  final String? orderId;
+
+  /// Poster title read from the poster barcode, when known (local only)
+  ///
+  /// Display only. Never transmitted over BLE.
+  @HiveField(8)
+  final String? posterTitle;
+
+  /// Where this record came from (local only)
+  ///
+  /// [RequestSource.frontDesk] for requests received from Front Desk,
+  /// [RequestSource.scan] for posters released by scan that were not in the queue.
+  /// Null for records stored before this field existed. Never transmitted over BLE.
+  @HiveField(9)
+  final RequestSource? source;
+
   /// Creates a new PosterRequest instance
   const PosterRequest({
     required this.uniqueId,
@@ -76,11 +104,18 @@ class PosterRequest {
     this.timestampPulled,
     required this.status,
     this.isSynced = false,
+    this.releasedToBadge,
+    this.orderId,
+    this.posterTitle,
+    this.source,
   });
 
   /// Creates a copy of this request with updated fields
   ///
-  /// Used for immutable state updates throughout the application
+  /// Used for immutable state updates throughout the application.
+  ///
+  /// A nullable field cannot be set back to null with this method: passing
+  /// null keeps the current value. Build a new [PosterRequest] to clear one.
   PosterRequest copyWith({
     String? uniqueId,
     String? posterNumber,
@@ -88,6 +123,10 @@ class PosterRequest {
     DateTime? timestampPulled,
     RequestStatus? status,
     bool? isSynced,
+    String? releasedToBadge,
+    String? orderId,
+    String? posterTitle,
+    RequestSource? source,
   }) {
     return PosterRequest(
       uniqueId: uniqueId ?? this.uniqueId,
@@ -96,13 +135,18 @@ class PosterRequest {
       timestampPulled: timestampPulled ?? this.timestampPulled,
       status: status ?? this.status,
       isSynced: isSynced ?? this.isSynced,
+      releasedToBadge: releasedToBadge ?? this.releasedToBadge,
+      orderId: orderId ?? this.orderId,
+      posterTitle: posterTitle ?? this.posterTitle,
+      source: source ?? this.source,
     );
   }
 
   /// Serializes this request to JSON for BLE transmission
   ///
   /// DateTime objects are converted to ISO 8601 strings.
-  /// The `isSynced` field is excluded as it's local-only.
+  /// The `isSynced`, `releasedToBadge`, `orderId`, `posterTitle` and `source`
+  /// fields are excluded as they are local-only.
   Map<String, dynamic> toJson() {
     return {
       'uniqueId': uniqueId,
@@ -110,7 +154,8 @@ class PosterRequest {
       'timestampSent': timestampSent.toIso8601String(),
       'timestampPulled': timestampPulled?.toIso8601String(),
       'status': status.name,
-      // Note: isSynced is NOT transmitted - it's a local-only field
+      // Note: isSynced, releasedToBadge, orderId, posterTitle and source are
+      // NOT transmitted - they are local-only fields
     };
   }
 
@@ -206,7 +251,11 @@ class PosterRequest {
           timestampSent == other.timestampSent &&
           timestampPulled == other.timestampPulled &&
           status == other.status &&
-          isSynced == other.isSynced;
+          isSynced == other.isSynced &&
+          releasedToBadge == other.releasedToBadge &&
+          orderId == other.orderId &&
+          posterTitle == other.posterTitle &&
+          source == other.source;
 
   @override
   int get hashCode =>
@@ -215,7 +264,11 @@ class PosterRequest {
       timestampSent.hashCode ^
       timestampPulled.hashCode ^
       status.hashCode ^
-      isSynced.hashCode;
+      isSynced.hashCode ^
+      releasedToBadge.hashCode ^
+      orderId.hashCode ^
+      posterTitle.hashCode ^
+      source.hashCode;
 
   @override
   String toString() {
@@ -225,7 +278,11 @@ class PosterRequest {
         'status: ${status.name}, '
         'timestampSent: $timestampSent, '
         'timestampPulled: $timestampPulled, '
-        'isSynced: $isSynced'
+        'isSynced: $isSynced, '
+        'releasedToBadge: $releasedToBadge, '
+        'orderId: $orderId, '
+        'posterTitle: $posterTitle, '
+        'source: ${source?.name}'
         ')';
   }
 }
@@ -259,6 +316,18 @@ enum RequestStatus {
   /// - Final state: No further transitions
   @HiveField(2)
   fulfilled,
+}
+
+/// Where a [PosterRequest] record came from (local only, never sent over BLE)
+@HiveType(typeId: 4)
+enum RequestSource {
+  /// Received from Front Desk over BLE Characteristic A
+  @HiveField(0)
+  frontDesk,
+
+  /// Created on Back Office by a poster scan for a poster not in the queue
+  @HiveField(1)
+  scan,
 }
 
 /// Extension methods for RequestStatus enum
