@@ -17,7 +17,7 @@ import 'persistence_service.dart';
 /// Three-Step Handshake:
 /// 1. Front Desk pushes all unsynced requests (Client → Server)
 /// 2. Back Office pushes all unsynced status updates (Server → Client)
-/// 3. Front Desk reads full queue state for reconciliation (Client reads from Server)
+/// 3. Front Desk reads full queue state for reconciliation, in pages (Client reads from Server)
 ///
 /// See: docs/specs/Synchronization Protocol and Error Handling.md
 class SyncService {
@@ -36,6 +36,14 @@ class SyncService {
   static const int maxRetries = 3;
   static const Duration retryDelay = Duration(seconds: 2);
 
+  /// How long a waiting handshake waits for the running one before it runs anyway
+  static const Duration defaultHandshakeWaitLimit = Duration(minutes: 10);
+
+  /// How long a waiting handshake waits for the running one (see
+  /// [executeReconnectionHandshake]); [defaultHandshakeWaitLimit] unless a
+  /// test sets a shorter one.
+  final Duration handshakeWaitLimit;
+
   SyncService({
     BleService? bleService,
     BleServerService? bleServerService,
@@ -43,6 +51,7 @@ class SyncService {
     required PersistenceService persistenceService,
     FrontDeskProvider? frontDeskProvider,
     BackOfficeProvider? backOfficeProvider,
+    this.handshakeWaitLimit = defaultHandshakeWaitLimit,
   })  : _bleService = bleService,
         _bleServerService = bleServerService,
         _connectionProvider = connectionProvider,
@@ -116,12 +125,76 @@ class SyncService {
     }
   }
 
+  // Whether a handshake is running, and which (the number of the last one started).
+  bool _handshakeRunning = false;
+  int _handshakeNumber = 0;
+
+  // The one handshake waiting for the running one (its result), and the timer
+  // that starts it anyway at the wait limit.
+  Completer<bool>? _waitingHandshake;
+  Timer? _waitLimitTimer;
+
   /// Execute the complete three-step reconnection handshake
   ///
   /// This method should be called after BLE connection is established.
   ///
+  /// One handshake runs at a time: the Back Office keeps one page cursor per
+  /// device, so two Step 3 reads at once would move each other's cursor and
+  /// could skip records. A call made while one runs waits for it to finish,
+  /// then runs its own (its connect may need its own run). At most one
+  /// handshake waits: a further call made while one is waiting joins it and
+  /// gets its result, since one run after the running one covers them all.
+  /// A waiting handshake waits at most [handshakeWaitLimit] (10 minutes) for
+  /// the running one, then runs anyway, so one handshake that never finishes
+  /// cannot block every later one.
+  ///
   /// Returns true if sync completed successfully, false otherwise.
-  Future<bool> executeReconnectionHandshake() async {
+  Future<bool> executeReconnectionHandshake() {
+    if (!_handshakeRunning) return _startHandshake();
+
+    final Completer<bool>? waiting = _waitingHandshake;
+    if (waiting != null) {
+      debugPrint('[Sync Service] A handshake is running and one is waiting; this call joins the waiting one');
+      return waiting.future;
+    }
+
+    debugPrint('[Sync Service] A handshake is running; this one waits for it to finish');
+    final Completer<bool> next = Completer<bool>();
+    _waitingHandshake = next;
+    _waitLimitTimer = Timer(handshakeWaitLimit, () {
+      debugPrint(
+        '[Sync Service] The running handshake has not finished after '
+        '${handshakeWaitLimit.inSeconds} s; the waiting one runs anyway',
+      );
+      _startWaitingHandshake();
+    });
+    return next.future;
+  }
+
+  // Start a handshake now; when it ends, start the waiting one, if any.
+  Future<bool> _startHandshake() {
+    _handshakeRunning = true;
+    final int number = ++_handshakeNumber;
+    return _runHandshake().whenComplete(() {
+      // Overtaken at the wait limit: the later handshake is the running one now.
+      if (number != _handshakeNumber) return;
+      if (_waitingHandshake != null) {
+        _startWaitingHandshake();
+      } else {
+        _handshakeRunning = false;
+      }
+    });
+  }
+
+  void _startWaitingHandshake() {
+    _waitLimitTimer?.cancel();
+    _waitLimitTimer = null;
+    final Completer<bool> next = _waitingHandshake!;
+    _waitingHandshake = null;
+    next.complete(_startHandshake());
+  }
+
+  Future<bool> _runHandshake() async {
     debugPrint('[Sync Service] Starting three-step reconnection handshake');
 
     try {
@@ -338,7 +411,9 @@ class SyncService {
 
   /// Read full queue state from Back Office and reconcile
   ///
-  /// Overwrites local delivered audit with authoritative state from Back Office
+  /// The read is paged (BleService.readFullQueueSync); it returns only when
+  /// every page has arrived and throws otherwise, so a drop part-way saves
+  /// nothing and Step 3 fails. Saves the fulfilled records by uniqueId.
   Future<bool> _readFullQueueSync() async {
     if (_frontDeskProvider == null || _bleService == null) {
       debugPrint('[Sync Service] No Front Desk provider or BLE service available');

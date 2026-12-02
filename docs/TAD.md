@@ -73,8 +73,9 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk
-   - Read operation
-   - Payload: Full array of all requests
+   - Write With Response (page request) and Read (page)
+   - Request: `{"after": "<uniqueId>"}`, an empty string for the first page
+   - Page: `{"items": [[uniqueId, posterNumber, timestampSent, timestampPulled, status], ...], "more": true|false}`, in `uniqueId` order, sized to one read response; read until `more` is false
 
 ### Connection Protocol
 1. **Connection:** Front Desk discovers and connects to Back Office

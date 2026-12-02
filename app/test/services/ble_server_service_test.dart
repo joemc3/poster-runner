@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:app/models/poster_request.dart';
 import 'package:app/services/ble_server_service.dart';
+import 'package:app/services/full_queue_pages.dart';
 
 /// Payload limit at the 512-byte MTU the Front Desk requests (512 minus 3).
 const int fullMtuLimit = 509;
@@ -133,60 +134,6 @@ void main() {
     });
   });
 
-  group('BleServerService.readResultAtOffset (Characteristic C long read)', () {
-    final Uint8List data = Uint8List.fromList(List<int>.generate(300, (int i) => i % 256));
-
-    test('offset 0 returns the whole value', () {
-      final result = BleServerService.readResultAtOffset(data, 0);
-      expect(result.status, 0);
-      expect(result.offset, 0);
-      expect(result.value, data);
-    });
-
-    test('a mid offset returns the rest from that offset', () {
-      final result = BleServerService.readResultAtOffset(data, 179);
-      expect(result.status, 0);
-      expect(result.offset, 179);
-      expect(result.value, data.sublist(179));
-      expect(result.value.length, 121);
-    });
-
-    test('an offset equal to the length returns an empty value', () {
-      final result = BleServerService.readResultAtOffset(data, data.length);
-      expect(result.status, 0);
-      expect(result.offset, data.length);
-      expect(result.value, isEmpty);
-    });
-
-    // ble_peripheral 2.4.0 ignores `status` on a read reply and turns a null
-    // result into a [0x00] success (lib/src/pigeon/ble_callback_handler.dart),
-    // so an empty success is what the client gets either way; say so plainly.
-    test('an offset past the end, or negative, is an empty success', () {
-      for (final int offset in <int>[data.length + 1, data.length + 500, -1]) {
-        final result = BleServerService.readResultAtOffset(data, offset);
-        expect(result.status, 0, reason: 'offset $offset');
-        expect(result.offset, offset, reason: 'offset $offset');
-        expect(result.value, isEmpty, reason: 'offset $offset');
-      }
-    });
-
-    test('the parts read in order rebuild the value', () {
-      final List<int> rebuilt = <int>[];
-      int offset = 0;
-      while (true) {
-        final result = BleServerService.readResultAtOffset(data, offset);
-        expect(result.status, 0);
-        if (result.value.isEmpty) break;
-        // A client takes at most MTU minus 1 bytes per read; 184 at an MTU of 185.
-        final List<int> part = result.value.take(184).toList();
-        rebuilt.addAll(part);
-        offset += part.length;
-        if (part.length < 184) break;
-      }
-      expect(rebuilt, data);
-    });
-  });
-
   group('LongReadSnapshots (Characteristic C read snapshot per device)', () {
     Uint8List bytesOf(String text) => Uint8List.fromList(utf8.encode(text));
 
@@ -202,10 +149,10 @@ void main() {
       expect(later, same(atZero));
       expect(utf8.decode(later), 'first value, long enough to need two reads');
 
-      // Served through readResultAtOffset, the parts join into the first value.
+      // Served through bytesFromOffset, the parts join into the first value.
       final List<int> rebuilt = <int>[
-        ...BleServerService.readResultAtOffset(atZero, 0).value.take(22),
-        ...BleServerService.readResultAtOffset(later, 22).value,
+        ...bytesFromOffset(atZero, 0).take(22),
+        ...bytesFromOffset(later, 22),
       ];
       expect(utf8.decode(rebuilt), 'first value, long enough to need two reads');
     });
