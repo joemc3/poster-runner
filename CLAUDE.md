@@ -271,10 +271,10 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk, read in pages (`lib/services/full_queue_pages.dart`); properties Write (with response) and Read
-   - Page request (Front Desk writes): `{"after": "<uniqueId>"}`, an empty string for the first page, then the last uniqueId received. The Back Office keeps it as that device's cursor; a read with no request gets the first page. Handled at once, not through the one-second write buffer of A
+   - Page request (Front Desk writes): `{"after": "<uniqueId>"}`, an empty string for the first page, then the last uniqueId received. The Back Office keeps it as that device's cursor; a read with no request gets the first page. Handled at once, not through the one-second write buffer of A. At MTU 23 a request arrives as a long write; `FullQueuePageServer.handleWrite` joins the parts by offset (offset 0 starts again, a part at the wrong offset is refused) and sets the cursor once they parse
    - Page (Front Desk reads): `{"items": [[uniqueId, posterNumber, timestampSent, timestampPulled or null, status], ...], "more": true|false}`. Records are every active and fulfilled request, one per uniqueId (fulfilled wins), in uniqueId order (plain string compare), as many as fit the device's page budget (its reported payload limit, 182 when none, at most 509), always at least one. At MTU 185 that is one realistic record per page; at 512, three or four
    - The Front Desk repeats request and read until `"more": false`; a page with no items that says more, or a uniqueId not past the one before it, fails the read. A failed read fails Step 3 and saves nothing
-   - A page longer than one read response is read in parts: a read at offset 0 snapshots the page for that device (`LongReadSnapshots`), later offsets are served from it (`BleServerService.readResultAtOffset`). Cursor and snapshot are dropped on disconnect. A read past the end gets an empty success (`ble_peripheral` 2.4.0 ignores `status` on read replies and turns a null result into a `0x00` success)
+   - A page longer than one read response is read in parts: a read at offset 0 snapshots the page for that device (`LongReadSnapshots`), later offsets are served from it (`FullQueuePageServer.handleRead`, which `_handleReadRequest` calls). Cursor, request parts and snapshot are dropped on disconnect. A read past the end gets an empty success (`ble_peripheral` 2.4.0 ignores `status` on read replies and turns a null result into a `0x00` success)
 
 ### Persistence Strategy
 
@@ -304,6 +304,8 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
 1. Front Desk pushes all unsynced requests
 2. Back Office pushes all unsynced status updates
 3. Front Desk reads full queue state for reconciliation
+
+One handshake runs at a time (`SyncService.executeReconnectionHandshake`): a call while one runs waits for it, then runs its own.
 
 ### Data Architecture Decisions
 
@@ -767,8 +769,8 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/scanner/poster_barcode_parser_test.dart` - Poster barcode format and the badge guards
 - `test/scanner/scan_keyboard_capture_test.dart` - Scanner timing with timed key events
 - `test/scanner/scan_release_controller_test.dart` - Every badge-then-poster transition, PULL, and the 60 s timeout (fake_async)
-- `test/services/full_queue_pages_test.dart` - Characteristic C paging: page budget, request and page format, cursors per device, dedupe, 550 records read whole at MTU 185, 512 and 23 through a stand-in radio, a drop mid-read, short lists, loop guards
-- `test/providers/full_queue_paged_sync_test.dart` - Paged read with real Back Office and Front Desk providers: releases between pages, a drop mid-read through SyncService (nothing saved), handshake order
+- `test/services/full_queue_pages_test.dart` - Characteristic C paging: page budget, request and page format, cursors per device, dedupe, 550 records read whole at MTU 185, 512 and 23 through a stand-in radio, page requests written in parts (long writes) joined by offset, a drop mid-read, short lists, loop guards
+- `test/providers/full_queue_paged_sync_test.dart` - Paged read with real Back Office and Front Desk providers: releases between pages, a drop mid-read through SyncService (nothing saved), handshake order, two overlapping handshakes run one after the other
 - `test/helpers/full_queue_radio.dart` - Stand-in radio (ATT read and Read Blob at a given MTU) and realistic record factory
 - `test/screens/back_office/back_office_scanning_test.dart` - Back Office widget tests: PULL, waiting banner, review count, review list
 - `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text

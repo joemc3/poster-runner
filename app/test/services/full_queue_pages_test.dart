@@ -79,20 +79,22 @@ void main() {
       expect(page.more, isTrue);
     });
 
-    test('a malformed page request is refused and leaves the cursor', () {
+    // A write that does not parse is taken as the first part of a long write
+    // (see "long page requests"), so it is not refused; the cursor stays.
+    test('a page request that does not parse clears the cursor, so a read cannot skip', () {
       final FullQueuePageServer server = serverOver(list, mtu: 185);
-      final String second = pageOrder(list)[1].uniqueId;
-      expect(server.handleWrite('dev', encodePageRequest(pageOrder(list).first.uniqueId)), isTrue);
-      expect(server.handleWrite('dev', utf8.encode('{"after":')), isFalse);
-      expect(server.cursorOf('dev'), pageOrder(list).first.uniqueId);
-      expect(parsePage(server.handleRead('dev', 0)).items.first.uniqueId, second);
+      expect(server.handleWrite('dev', 0, encodePageRequest(pageOrder(list)[3].uniqueId)), isTrue);
+      expect(server.handleWrite('dev', 0, utf8.encode('{"after":')), isTrue);
+      expect(server.cursorOf('dev'), isNull);
+      // The first page, not the page after the older cursor.
+      expect(parsePage(server.handleRead('dev', 0)).items.first.uniqueId, pageOrder(list).first.uniqueId);
     });
 
     test('each device has its own cursor; drop forgets it', () {
       final FullQueuePageServer server = serverOver(list, mtu: 185);
       final List<PosterRequest> ordered = pageOrder(list);
-      server.handleWrite('dev-1', encodePageRequest(ordered[2].uniqueId));
-      server.handleWrite('dev-2', encodePageRequest(ordered[5].uniqueId));
+      server.handleWrite('dev-1', 0, encodePageRequest(ordered[2].uniqueId));
+      server.handleWrite('dev-2', 0, encodePageRequest(ordered[5].uniqueId));
       expect(parsePage(server.handleRead('dev-1', 0)).items.first.uniqueId, ordered[3].uniqueId);
       expect(parsePage(server.handleRead('dev-2', 0)).items.first.uniqueId, ordered[6].uniqueId);
 
@@ -130,6 +132,89 @@ void main() {
           pageOrder(withDuplicate).firstWhere((PosterRequest r) => r.uniqueId == released.uniqueId);
       expect(kept.status, RequestStatus.fulfilled);
       expect(pageOrder(<PosterRequest>[released, staleActive]).single.status, RequestStatus.fulfilled);
+    });
+  });
+
+  // Review round 1, finding 1: at an MTU of 23 a page request with a uniqueId
+  // (48 bytes) is longer than one write (20 bytes) and arrives in parts.
+  group('long page requests', () {
+    final RecordFactory make = RecordFactory(11);
+    final List<PosterRequest> list = <PosterRequest>[
+      for (int i = 0; i < 6; i++) make.fulfilled(),
+      for (int i = 0; i < 3; i++) make.active(),
+    ];
+
+    test('at MTU 23 a list of several records reads whole, requests sent in parts', () async {
+      final StandInRadio radio = StandInRadio(serverOver(list, mtu: 23), mtu: 23);
+
+      final List<PosterRequest> received = await radio.readAll();
+
+      expectSameRecords(received, list);
+      expect(radio.pages, greaterThan(1));
+      expect(radio.laterWriteParts, greaterThan(0));
+    });
+
+    test('the parts join into one request; the cursor is set once it parses', () {
+      final FullQueuePageServer server = serverOver(list, mtu: 23);
+      final String id = pageOrder(list)[2].uniqueId;
+      final List<int> request = encodePageRequest(id);
+
+      expect(server.handleWrite('dev', 0, request.sublist(0, 20)), isTrue);
+      expect(server.cursorOf('dev'), isNull);
+      expect(server.handleWrite('dev', 20, request.sublist(20, 40)), isTrue);
+      expect(server.cursorOf('dev'), isNull);
+      expect(server.handleWrite('dev', 40, request.sublist(40)), isTrue);
+      expect(server.cursorOf('dev'), id);
+      expect(parsePage(server.handleRead('dev', 0)).items.first.uniqueId, pageOrder(list)[3].uniqueId);
+    });
+
+    test('a part at a wrong offset is refused and clears the cursor', () {
+      final FullQueuePageServer server = serverOver(list, mtu: 23);
+      final String first = pageOrder(list).first.uniqueId;
+      expect(server.handleWrite('dev', 0, encodePageRequest(first)), isTrue);
+
+      final List<int> request = encodePageRequest(pageOrder(list)[4].uniqueId);
+      expect(server.handleWrite('dev', 0, request.sublist(0, 20)), isTrue);
+      // A gap: the next part should be at offset 20.
+      expect(server.handleWrite('dev', 25, request.sublist(25, 40)), isFalse);
+      expect(server.cursorOf('dev'), isNull);
+      // The request so far was dropped: the part that would have followed is refused too.
+      expect(server.handleWrite('dev', 20, request.sublist(20, 40)), isFalse);
+      expect(server.cursorOf('dev'), isNull);
+      // With no request started, a part above offset 0 is refused.
+      expect(server.handleWrite('other', 20, request.sublist(20, 40)), isFalse);
+      expect(server.cursorOf('other'), isNull);
+    });
+
+    test('a new offset-0 write starts the request again', () {
+      final FullQueuePageServer server = serverOver(list, mtu: 23);
+      final String abandonedId = pageOrder(list)[1].uniqueId;
+      final String id = pageOrder(list)[5].uniqueId;
+      final List<int> abandoned = encodePageRequest(abandonedId);
+      final List<int> request = encodePageRequest(id);
+
+      expect(server.handleWrite('dev', 0, abandoned.sublist(0, 20)), isTrue);
+      expect(server.handleWrite('dev', 20, abandoned.sublist(20, 40)), isTrue);
+      // A new request before the first is whole: the parts so far are thrown away.
+      expect(server.handleWrite('dev', 0, request.sublist(0, 20)), isTrue);
+      expect(server.handleWrite('dev', 20, request.sublist(20, 40)), isTrue);
+      expect(server.handleWrite('dev', 40, request.sublist(40)), isTrue);
+      expect(server.cursorOf('dev'), id);
+    });
+
+    test('drop forgets the parts of a request with the cursor', () {
+      final FullQueuePageServer server = serverOver(list, mtu: 23);
+      final String id = pageOrder(list)[3].uniqueId;
+      final List<int> request = encodePageRequest(id);
+      expect(server.handleWrite('dev', 0, encodePageRequest(pageOrder(list).first.uniqueId)), isTrue);
+      expect(server.handleWrite('dev', 0, request.sublist(0, 20)), isTrue);
+
+      server.drop('dev');
+
+      expect(server.cursorOf('dev'), isNull);
+      // The parts were dropped, so the rest of the request has nothing to join.
+      expect(server.handleWrite('dev', 20, request.sublist(20, 40)), isFalse);
+      expect(server.cursorOf('dev'), isNull);
     });
   });
 

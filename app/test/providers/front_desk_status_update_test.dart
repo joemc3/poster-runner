@@ -44,7 +44,7 @@ Future<List<PosterRequest>> fullSyncRead(List<PosterRequest> backOfficeRecords) 
     budgetFor: (_) => kDefaultPageBudget,
   );
   return readAllPages(
-    write: (List<int> bytes) async => server.handleWrite('front-desk', bytes),
+    write: (List<int> bytes) async => server.handleWrite('front-desk', 0, bytes),
     read: () async => server.handleRead('front-desk', 0),
   );
 }

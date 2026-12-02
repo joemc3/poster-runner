@@ -212,10 +212,11 @@ Uint8List bytesFromOffset(Uint8List data, int offset) {
 
 /// The Back Office end of the paged read
 ///
-/// Keeps the last page request of each device (its cursor) and serves the
-/// page after it. A read at offset 0 encodes the page and snapshots it for
-/// the device; its reads at a later offset (a page longer than one read
-/// response) are served from that snapshot.
+/// Joins the parts of each device's page request (a long write) and keeps
+/// its last whole request (its cursor), and serves the page after it. A read
+/// at offset 0 encodes the page and snapshots it for the device; its reads at
+/// a later offset (a page longer than one read response) are served from that
+/// snapshot.
 class FullQueuePageServer {
   FullQueuePageServer({required this.records, required this.budgetFor});
 
@@ -226,19 +227,39 @@ class FullQueuePageServer {
   final int Function(String deviceId) budgetFor;
 
   final Map<String, String> _cursors = <String, String>{};
+  final Map<String, List<int>> _writeParts = <String, List<int>>{};
   final LongReadSnapshots _snapshots = LongReadSnapshots();
 
   /// The cursor stored for [deviceId], or null when it has written none
   String? cursorOf(String deviceId) => _cursors[deviceId];
 
-  /// Handle a page request written by [deviceId]
+  /// Handle one part of a page request written by [deviceId] at [offset]
   ///
-  /// Returns true and stores the cursor when [bytes] is a valid request;
-  /// returns false and leaves the cursor as it was otherwise.
-  bool handleWrite(String deviceId, List<int> bytes) {
-    final String? after = parsePageRequest(bytes);
-    if (after == null) return false;
-    _cursors[deviceId] = after;
+  /// A request longer than one write (at an MTU of 23, one with a uniqueId)
+  /// arrives as a long write: parts at growing offsets. A part at offset 0
+  /// starts a new request; a part at the length joined so far is appended;
+  /// any other part is refused (returns false) and the request so far is
+  /// dropped. Once the joined parts parse as a page request, the cursor is
+  /// set. From the first part until then, and after a refused part, the
+  /// device has no cursor, so a read serves the first page: a request that
+  /// never arrives whole can then only give a page the Front Desk rejects
+  /// (its uniqueIds are not above the Front Desk's own cursor), never one
+  /// after an older, further cursor that would skip records. Returns true for every part taken,
+  /// whole request or not, so the platform answers each part with success.
+  bool handleWrite(String deviceId, int offset, List<int> bytes) {
+    final List<int>? joined = _writeParts[deviceId];
+    if (offset == 0) {
+      _writeParts[deviceId] = List<int>.of(bytes);
+      _cursors.remove(deviceId);
+    } else if (joined != null && offset == joined.length) {
+      joined.addAll(bytes);
+    } else {
+      _writeParts.remove(deviceId);
+      _cursors.remove(deviceId);
+      return false;
+    }
+    final String? after = parsePageRequest(_writeParts[deviceId]!);
+    if (after != null) _cursors[deviceId] = after;
     return true;
   }
 
@@ -256,15 +277,17 @@ class FullQueuePageServer {
   Uint8List handleRead(String deviceId, int offset) =>
       bytesFromOffset(pageFor(deviceId, offset), offset);
 
-  /// Forget the cursor and snapshot of [deviceId] (it disconnected)
+  /// Forget the cursor, the page request parts and the snapshot of [deviceId] (it disconnected)
   void drop(String deviceId) {
     _cursors.remove(deviceId);
+    _writeParts.remove(deviceId);
     _snapshots.drop(deviceId);
   }
 
-  /// Forget every cursor and snapshot
+  /// Forget every cursor, page request part and snapshot
   void clear() {
     _cursors.clear();
+    _writeParts.clear();
     _snapshots.clear();
   }
 }

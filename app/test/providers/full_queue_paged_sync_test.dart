@@ -39,10 +39,25 @@ class FakeFrontDeskBle implements BleService {
     onRequestWritten?.call(request);
   }
 
+  /// Step 3 reads running now, and the most that ever ran at once
+  int readsInFlight = 0;
+  int mostReadsInFlight = 0;
+
+  /// What each Step 3 read returned, in order
+  final List<List<PosterRequest>> reads = <List<PosterRequest>>[];
+
   @override
   Future<List<PosterRequest>> readFullQueueSync() async {
     events.add('step 3: paged read');
-    return readAllPages(write: radio.write, read: radio.read);
+    readsInFlight++;
+    mostReadsInFlight = readsInFlight > mostReadsInFlight ? readsInFlight : mostReadsInFlight;
+    try {
+      final List<PosterRequest> read = await readAllPages(write: radio.write, read: radio.read);
+      reads.add(read);
+      return read;
+    } finally {
+      readsInFlight--;
+    }
   }
 
   @override
@@ -241,5 +256,35 @@ void main() {
     final List<PosterRequest> audit = hive.persistenceService.getAllDeliveredAudit();
     expect(idsOf(audit), idsOf(backOffice.getFulfilledRequests()));
     expect(audit, hasLength(5));
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  // Review round 1, finding 2: the Front Desk starts a handshake on every
+  // connect. Two at once would share one cursor on the Back Office, and one
+  // read could skip records. The second waits for the first, then runs its own.
+  test('two overlapping handshakes run one after the other, each reading the whole list',
+      () async {
+    await seedBackOffice(fulfilled: 10, queued: <PosterRequest>[make.active(), make.active()]);
+
+    final StandInRadio radio = StandInRadio(serverOverBackOffice(), mtu: 185);
+    // A pause before each page request, so two reads running at once would interleave.
+    radio.beforeWrite = (_) => Future<void>.delayed(const Duration(milliseconds: 5));
+    final FakeFrontDeskBle ble = FakeFrontDeskBle(radio);
+    final SyncService sync = frontDeskSync(ble);
+
+    final Future<bool> first = sync.executeReconnectionHandshake();
+    final Future<bool> second = sync.executeReconnectionHandshake();
+
+    expect(await Future.wait(<Future<bool>>[first, second]), <bool>[true, true]);
+    expect(ble.events, <String>['step 3: paged read', 'step 3: paged read']);
+    expect(ble.mostReadsInFlight, 1);
+    expect(ble.reads, hasLength(2));
+    final Set<String> wholeList = idsOf(backOffice.getFullQueueState());
+    for (final List<PosterRequest> read in ble.reads) {
+      expect(read, hasLength(wholeList.length));
+      expect(idsOf(read), wholeList);
+    }
+    final List<PosterRequest> audit = hive.persistenceService.getAllDeliveredAudit();
+    expect(audit, hasLength(10));
+    expect(idsOf(audit), idsOf(backOffice.getFulfilledRequests()));
   }, timeout: const Timeout(Duration(seconds: 30)));
 }

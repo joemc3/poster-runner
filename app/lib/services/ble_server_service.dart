@@ -41,8 +41,8 @@ class BleServerService {
 
   List<PosterRequest> _cachedQueue = [];
 
-  // Characteristic C paged read: each device's page request (cursor) and the
-  // page it last read at offset 0. The page budget per device comes from its
+  // Characteristic C paged read: each device's page request (the parts of a
+  // long write, joined, and its cursor) and the page it last read at offset 0. The page budget per device comes from its
   // reported payload limit (see pageBudget).
   late final FullQueuePageServer _fullQueuePages = FullQueuePageServer(
     records: () => _cachedQueue,
@@ -418,10 +418,11 @@ class BleServerService {
   ///
   /// Note: This callback must be synchronous. For async operations, cache the data beforehand.
   ///
-  /// Each read returns the page after the device's last page request
-  /// ([FullQueuePageServer]). A read at offset 0 snapshots the page for the
-  /// device; its later reads are served from that snapshot. A read past the
-  /// end gets an empty success; see [readResultAtOffset].
+  /// Each read returns the page after the device's last page request, from
+  /// [offset] on ([FullQueuePageServer.handleRead]). A read at offset 0
+  /// snapshots the page for the device; its later reads are served from that
+  /// snapshot. A read at or past the end gets an empty success; see
+  /// [readResultAtOffset] for why that is all the platform can send.
   ReadRequestResult? _handleReadRequest(
       String deviceId, String characteristicId, int offset, Uint8List? value) {
     debugPrint('[BLE Server] Read request from $deviceId: char=$characteristicId, offset=$offset');
@@ -429,18 +430,18 @@ class BleServerService {
     // Only handle reads for Full Queue Sync Characteristic (C)
     if (sameUuid(characteristicId, fullQueueSyncCharacteristicUuid)) {
       try {
-        final Uint8List page = _fullQueuePages.pageFor(deviceId, offset);
+        final Uint8List part = _fullQueuePages.handleRead(deviceId, offset);
 
         debugPrint(
           '[BLE Server] Full queue page read after "${_fullQueuePages.cursorOf(deviceId) ?? ''}" '
-          '- ${page.length} bytes, returning from offset $offset'
+          '- returning ${part.length} bytes from offset $offset'
           '${offset == 0 ? ' (new snapshot, ${_cachedQueue.length} records in the list)' : ''}',
         );
 
-        if (offset < 0 || offset > page.length) {
-          debugPrint('[BLE Server] Read offset $offset is past the end; answering with an empty value');
+        if (part.isEmpty && offset != 0) {
+          debugPrint('[BLE Server] Read offset $offset is at or past the end; answering with an empty value');
         }
-        return readResultAtOffset(page, offset);
+        return ReadRequestResult(value: part, offset: offset, status: 0); // Success
       } catch (e) {
         debugPrint('[BLE Server] Failed to handle read request: $e');
         return ReadRequestResult(
@@ -461,10 +462,12 @@ class BleServerService {
   /// Handle write requests from Front Desk
   ///
   /// Used for Request Characteristic (A), buffered for a second to join
-  /// fragments, and for page requests on Full Queue Sync (C), handled at once:
-  /// a page request is under 50 bytes, one write at the MTUs the app meets
-  /// (185 and up), and must be stored before the read that follows it. A page
-  /// request at an offset above 0 (a long write) is refused.
+  /// fragments, and for page requests on Full Queue Sync (C), handled at once
+  /// so the cursor is stored before the read that follows. A page request is
+  /// under 50 bytes, one write at the MTUs the app meets (185 and up); at a
+  /// smaller MTU it arrives as a long write, whose parts
+  /// [FullQueuePageServer.handleWrite] joins by offset. Each part it takes is
+  /// answered with success; a part at a wrong offset is refused.
   WriteRequestResult? _handleWriteRequest(
       String deviceId, String characteristicId, int offset, Uint8List? value) {
     if (value == null) {
@@ -504,11 +507,17 @@ class BleServerService {
 
     // Page request for Full Queue Sync Characteristic (C)
     if (sameUuid(characteristicId, fullQueueSyncCharacteristicUuid)) {
-      if (offset != 0 || !_fullQueuePages.handleWrite(deviceId, value)) {
-        debugPrint('[BLE Server] Malformed page request from $deviceId at offset $offset; cursor unchanged');
+      if (!_fullQueuePages.handleWrite(deviceId, offset, value)) {
+        debugPrint(
+          '[BLE Server] Page request part from $deviceId at offset $offset does not follow '
+          'the parts before it; refused, cursor unchanged',
+        );
         return WriteRequestResult(status: 1); // Error
       }
-      debugPrint('[BLE Server] Page request from $deviceId: after "${_fullQueuePages.cursorOf(deviceId)}"');
+      debugPrint(
+        '[BLE Server] Page request part from $deviceId at offset $offset taken; '
+        'cursor: "${_fullQueuePages.cursorOf(deviceId) ?? ''}"',
+      );
       return WriteRequestResult(status: 0); // Success
     }
 

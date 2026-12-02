@@ -18,6 +18,8 @@ When the BLE connection is unexpectedly terminated (e.g., devices move out of ra
 
 When the Back Office (Server) and Front Desk (Client) successfully re-establish a connection, a mandatory three-step handshake ensures all data is accounted for.
 
+One handshake runs at a time on each device. A connect while a handshake is still running (a quick drop and reconnect) does not start a second one beside it: it waits for the running one to finish, then runs its own from Step 1. Two Step 3 reads at once would share the one page cursor the Back Office keeps for the device, and one of them could skip records yet still look complete.
+
 #### Step 1: Front Desk Pushes Unsynced Requests (Client $\to$ Server)
 
 The Front Desk prioritizes sending any requests that were created while offline.

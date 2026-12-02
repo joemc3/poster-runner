@@ -116,12 +116,38 @@ class SyncService {
     }
   }
 
+  // The handshake running now, or the last one; the next waits for it.
+  Future<void> _lastHandshake = Future<void>.value();
+  int _handshakesPending = 0;
+
   /// Execute the complete three-step reconnection handshake
   ///
   /// This method should be called after BLE connection is established.
   ///
+  /// One handshake runs at a time: the Back Office keeps one page cursor per
+  /// device, so two Step 3 reads at once would move each other's cursor and
+  /// could skip records. A call made while one runs waits for it to finish,
+  /// then runs its own (its connect may need its own run).
+  ///
   /// Returns true if sync completed successfully, false otherwise.
-  Future<bool> executeReconnectionHandshake() async {
+  Future<bool> executeReconnectionHandshake() {
+    final Future<void> before = _lastHandshake;
+    _handshakesPending++;
+    if (_handshakesPending > 1) {
+      debugPrint('[Sync Service] A handshake is running; this one waits for it to finish');
+    }
+    final Future<bool> run = before.then((_) async {
+      try {
+        return await _runHandshake();
+      } finally {
+        _handshakesPending--;
+      }
+    });
+    _lastHandshake = run.then((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  Future<bool> _runHandshake() async {
     debugPrint('[Sync Service] Starting three-step reconnection handshake');
 
     try {

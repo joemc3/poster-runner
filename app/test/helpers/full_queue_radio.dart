@@ -1,9 +1,11 @@
 /// A stand-in radio for the Characteristic C paged read, and realistic records
 ///
 /// The radio connects the Front Desk loop ([readAllPages]) to a real
-/// [FullQueuePageServer]: a write calls `handleWrite`, and a read emulates an
-/// ATT read at a given MTU (a read at offset 0, then, while the part returned
-/// is MTU minus 1 bytes long, a Read Blob at the next offset; the parts joined).
+/// [FullQueuePageServer]: a write emulates an ATT write at a given MTU (parts
+/// of MTU minus 3 bytes, each passed to `handleWrite` at its offset, as a long
+/// write delivers them), and a read emulates an ATT read (a read at offset 0,
+/// then, while the part returned is MTU minus 1 bytes long, a Read Blob at the
+/// next offset; the parts joined).
 library;
 
 import 'dart:math' as math;
@@ -50,6 +52,9 @@ class StandInRadio {
   /// Read Blob requests made (reads at an offset above 0)
   int readBlobs = 0;
 
+  /// Write parts sent at an offset above 0 (the later parts of long writes)
+  int laterWriteParts = 0;
+
   /// Size in bytes of each page read, in order
   final List<int> pageSizes = <int>[];
 
@@ -62,9 +67,16 @@ class StandInRadio {
     if (beforeWrite != null) {
       await beforeWrite!(parsePageRequest(bytes)!);
     }
-    if (!server.handleWrite(deviceId, bytes)) {
-      throw StateError('page request rejected');
-    }
+    final int partLimit = mtu - 3;
+    int offset = 0;
+    do {
+      final int end = math.min(offset + partLimit, bytes.length);
+      if (offset > 0) laterWriteParts++;
+      if (!server.handleWrite(deviceId, offset, bytes.sublist(offset, end))) {
+        throw StateError('page request part at offset $offset refused');
+      }
+      offset = end;
+    } while (offset < bytes.length);
   }
 
   Future<List<int>> read() async {
