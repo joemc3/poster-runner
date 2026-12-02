@@ -16,6 +16,13 @@ import 'full_queue_pages.dart';
 ///
 /// See: docs/specs/BLE GATT Architecture Design.md
 class BleServerService {
+  /// [queryAdvertising] asks the platform whether it is advertising; the
+  /// plugin's `BlePeripheral.isAdvertising` unless a test stands in for it.
+  BleServerService({Future<bool?> Function()? queryAdvertising})
+    : _queryAdvertising = queryAdvertising ?? BlePeripheral.isAdvertising;
+
+  final Future<bool?> Function() _queryAdvertising;
+
   // Service and characteristic UUIDs (same as in ble_service.dart)
   static const String serviceUuid = '0000A000-0000-1000-8000-00805F9B34FB';
   static const String requestCharacteristicUuid = '0000A001-0000-1000-8000-00805F9B34FB';
@@ -276,7 +283,7 @@ class BleServerService {
   ///
   /// Uses Queue Status Characteristic (B) with Indicate property
   Future<void> sendStatusUpdate(PosterRequest request) async {
-    if (!_isAdvertising) {
+    if (!_isAdvertising && !await _platformSaysAdvertising()) {
       throw StateError('Not advertising - cannot send status update');
     }
 
@@ -310,13 +317,47 @@ class BleServerService {
 
   /// Handle advertising status changes
   void _handleAdvertisingStatusUpdate(bool advertising, String? error) {
+    unawaited(handleAdvertisingStatusUpdate(advertising, error));
+  }
+
+  /// Record an advertising status report from the plugin
+  ///
+  /// A failed start can mean the platform is advertising already: after a hot
+  /// restart the native side outlives the Dart code, and macOS answers
+  /// "Advertising has already started." (Android: "Already started"). The
+  /// message is localised on Apple, so the platform is asked instead of the
+  /// text being matched; when it says it is advertising, so are we.
+  @visibleForTesting
+  Future<void> handleAdvertisingStatusUpdate(bool advertising, String? error) async {
     debugPrint('[BLE Server] Advertising status: advertising=$advertising, error=$error');
 
     _isAdvertising = advertising;
 
     if (error != null) {
       debugPrint('[BLE Server] Advertising error: $error');
+      if (!advertising && await _platformSaysAdvertising()) {
+        debugPrint('[BLE Server] The platform is advertising already - treated as advertising');
+      }
     }
+  }
+
+  /// Ask the platform whether it is advertising; true sets [isAdvertising]
+  ///
+  /// Also asked before a status update is refused, so a missed or misleading
+  /// status report cannot block sending. A failed query counts as no.
+  Future<bool> _platformSaysAdvertising() async {
+    bool? platform;
+    try {
+      platform = await _queryAdvertising();
+    } catch (e) {
+      debugPrint('[BLE Server] Could not ask the platform whether it is advertising: $e');
+      return false;
+    }
+    if (platform == true) {
+      _isAdvertising = true;
+      return true;
+    }
+    return false;
   }
 
   /// Handle client connection status changes

@@ -281,4 +281,68 @@ void main() {
       expect(BleServerService.smallestLimit(limits.values), isNull);
     });
   });
+
+  // Work order poster-runner-2026-12-02-05, criterion 3. After a hot restart
+  // on the Mac, the plugin reported a failed start ("Advertising has already
+  // started.") while the platform was still advertising, and every status
+  // update was refused. The plugin is stood in for by queryAdvertising.
+  group('advertising already started', () {
+    late int queries;
+    BleServerService server({required bool? platform, bool queryThrows = false}) {
+      queries = 0;
+      return BleServerService(
+        queryAdvertising: () async {
+          queries++;
+          if (queryThrows) throw StateError('no plugin');
+          return platform;
+        },
+      );
+    }
+
+    test('Apple "already started" while the platform advertises counts as advertising', () async {
+      final BleServerService s = server(platform: true);
+      await s.handleAdvertisingStatusUpdate(false, 'Advertising has already started.');
+      expect(s.isAdvertising, isTrue);
+      // No client connected: the update is left for the reconnect, not refused.
+      await expectLater(s.sendStatusUpdate(realisticRelease()), completes);
+    });
+
+    test('Android "Already started" while the platform advertises counts as advertising', () async {
+      final BleServerService s = server(platform: true);
+      await s.handleAdvertisingStatusUpdate(false, 'Already started');
+      expect(s.isAdvertising, isTrue);
+    });
+
+    test('a failed start the platform confirms is not advertising: sends are refused', () async {
+      final BleServerService s = server(platform: false);
+      await s.handleAdvertisingStatusUpdate(false, 'Too many advertisers');
+      expect(s.isAdvertising, isFalse);
+      await expectLater(s.sendStatusUpdate(realisticRelease()), throwsStateError);
+    });
+
+    test('a query that fails counts as not advertising', () async {
+      final BleServerService s = server(platform: true, queryThrows: true);
+      await s.handleAdvertisingStatusUpdate(false, 'Advertising has already started.');
+      expect(s.isAdvertising, isFalse);
+      await expectLater(s.sendStatusUpdate(realisticRelease()), throwsStateError);
+    });
+
+    test('a plain start or stop is taken as reported, without asking', () async {
+      final BleServerService s = server(platform: false);
+      await s.handleAdvertisingStatusUpdate(true, null);
+      expect(s.isAdvertising, isTrue);
+      await s.handleAdvertisingStatusUpdate(false, null);
+      expect(s.isAdvertising, isFalse);
+      expect(queries, 0);
+    });
+
+    test('with no report at all, a send asks the platform before refusing', () async {
+      final BleServerService advertising = server(platform: true);
+      await expectLater(advertising.sendStatusUpdate(realisticRelease()), completes);
+      expect(advertising.isAdvertising, isTrue);
+
+      final BleServerService silent = server(platform: null);
+      await expectLater(silent.sendStatusUpdate(realisticRelease()), throwsStateError);
+    });
+  });
 }
