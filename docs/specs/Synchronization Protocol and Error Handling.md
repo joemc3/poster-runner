@@ -54,11 +54,17 @@ When the full payload does not fit the limit the Front Desk's connection reporte
 
 To ensure the Front Desk's Delivered Audit log is complete, the Client requests the full current state.
 
-1. The Front Desk (Client) executes a **Read** operation on the **Full Queue Sync Characteristic (C)**.
+1. The Front Desk (Client) reads the **Full Queue Sync Characteristic (C)** in pages: it writes `{"after": ""}`, reads a page, then writes `{"after": "<last uniqueId received>"}` and reads the next, until a page says `"more": false` (see the BLE GATT Architecture Design, "Paging").
     
-2. The Back Office (Server) returns the compressed array of **all** `PosterRequest` objects for the session from its Hive box.
+2. The Back Office (Server) answers each read with the next records of **all** `PosterRequest` objects for the session (active and fulfilled), in `uniqueId` order, as many as fit one read response. Local fields are never sent.
     
 3. The Front Desk uses this full dataset to reconcile its local Hive box, overwriting any conflicting or missing data, ensuring both devices now have the exact same list of completed posters. Every fulfilled record in the read is saved to the Delivered Audit by `uniqueId`, including releases the Front Desk never sent. The live status update path saves by the same key, so a release that arrives both live and through this read (or twice live) leaves one record.
+    
+    The list can change while the pages are read. The cursor only moves forward, so no record is read twice; a record released after its page was read reaches the Front Desk as a live status update on Characteristic B (or in Step 2 of the next handshake), and the Front Desk keeps only fulfilled records from the read, so a page cannot turn a delivered record back into a pending one.
+
+    If the connection drops part-way, the read fails and Step 3 fails; nothing from the partial read is saved. The next reconnect runs the whole handshake again and reads from the first page. Saving by `uniqueId` means nothing is doubled.
+
+    The order of the handshake is unchanged: unsynced requests (Step 1), unsynced status updates (Step 2), then this read.
     
 4. Both devices display a success message (e.g., "**Sync Complete**") and return to the fully connected operational mode.
     
