@@ -237,7 +237,7 @@ flutter build ios --release
 
 ## 📋 Development Roadmap
 
-All planned work is tracked in GitHub Issues and BEADS. Current epics:
+All planned work is tracked in GitHub Issues. Current epics:
 
 - [Epic #19: Phase 6 - Essential UX Feedback](https://github.com/joemc3/poster-runner/issues/19) - **IN PROGRESS** (P0)
 - [Epic #20: Phase 7 - Testing & QA](https://github.com/joemc3/poster-runner/issues/20) - Next (P1)
@@ -246,11 +246,8 @@ All planned work is tracked in GitHub Issues and BEADS. Current epics:
 
 View current work:
 ```bash
-# See ready tasks
-bd ready --limit 5
-
-# View project stats
-bd stats
+# See ready tasks (open, unassigned)
+gh issue list --state open --label task --search "no:assignee"
 
 # List all issues
 gh issue list

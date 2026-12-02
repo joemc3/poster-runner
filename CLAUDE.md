@@ -18,11 +18,8 @@ flutter run  # Run on two devices to test BLE sync
 **View current work:**
 ```bash
 # Session start protocol (AUTOMATIC)
-export PATH="$PATH:/Users/joemc3/.local/bin"
 git pull --rebase
-bd sync
-bd ready --limit 5
-bd blocked
+gh issue list --state open --label task --search "no:assignee"  # ready work
 /context-prime  # Load project context
 
 # View all issues
@@ -108,7 +105,7 @@ git push -u origin <branch-name>  # Always push immediately after commit
 
 ## CCPM Integration
 
-This project uses GitHub issues as the source of truth with BEADS for local tracking.
+GitHub Issues is the only tracker for this project. Beads (`bd`) was retired on 2026-12-02; do not use it. Priority is a `P0` to `P4` label, work underway carries `in-progress` and an assignee, and a dependency is a `Blocked by #N` line in the issue body (with the `blocked` label).
 
 ### Breaking Down Epics (Automated)
 
@@ -116,9 +113,7 @@ Use `/pm-epic-breakdown` to automatically:
 - Read PRD/TAD/specs
 - Identify major features
 - Create GitHub issues for epics and tasks (with appropriate labels)
-- Establish BEADS entries
-- Set up dependencies
-- Commit everything to git
+- Set up dependencies (`Blocked by #N` lines, epic checklists)
 
 ### Starting Work on a GitHub Issue
 
@@ -126,7 +121,7 @@ Use `/pm-issue-start <number>` to:
 - Create a feature branch
 - Establish a git worktree in a separate directory
 - Change to that directory
-- Update BEADS status to in_progress
+- Assign the issue and add the `in-progress` label
 - Load issue context
 
 Work must occur in the worktree, not on the main branch.
@@ -136,16 +131,15 @@ Work must occur in the worktree, not on the main branch.
 ALWAYS work in the feature branch/worktree created by `/pm-issue-start`.
 
 - Sync progress via `/pm-issue-sync <number>`
-- Update BEADS locally with `bd update`
 - Create newly-discovered tasks with `/pm-task-create`
-- Track dependencies with `bd dep`
+- Track dependencies with `Blocked by #N` lines in issue bodies
 - Check other agents' work to avoid conflicts
 
 ### Checking Status
 
 - `/pm-dashboard` - Full project overview
 - `/pm-status` - Summary view
-- Next priority tasks via `bd ready`
+- Next priority tasks: open, unassigned `task` issues by priority label
 
 ### Why This Workflow
 
@@ -157,12 +151,11 @@ ALWAYS work in the feature branch/worktree created by `/pm-issue-start`.
 
 Runs only when user explicitly says "done," "end session," or "stop":
 
-1. Ask about completed work and update both BEADS and GitHub issues with closure details
-2. Ask about in-progress work and update both systems with progress notes
-3. Sync BEADS to git with descriptive commit message listing completed and in-progress issues
-4. Ask about Pull Request creation
-5. Show next available work via `bd ready --limit 3`
-6. Display session summary showing completed issues, in-progress items, PRs created, next work, epic progress, and branch status
+1. Ask about completed work and close the GitHub issues with closure details
+2. Ask about in-progress work and add progress notes as issue comments
+3. Ask about Pull Request creation
+4. Show the next available work (open, unassigned `task` issues by priority label)
+5. Display session summary showing completed issues, in-progress items, PRs created, next work, epic progress, and branch status
 
 ## Installed Dependencies
 
@@ -837,20 +830,6 @@ Poster Runner prioritizes **operational efficiency over aesthetic decoration**:
 /pm-dashboard               # Full project dashboard
 /pm-status                  # Project status summary
 /context-prime              # Load project context
-```
-
-**BEADS Commands:**
-```bash
-bd ready --limit 5          # Show available work
-bd blocked                  # Show blocked items
-bd create                   # Create new BEADS entry
-bd update <id>              # Update entry status/notes
-bd close <id>               # Close completed entry
-bd show <id>                # Show entry details
-bd dep <id> <dep-id>        # Add dependency
-bd stats                    # Show statistics
-bd list                     # List all entries
-bd sync                     # Sync with git
 ```
 
 ### Flutter Development

@@ -1,4 +1,4 @@
-You are helping migrate an existing project to the CCPM workflow. Guide the user through this interactively.
+You are helping migrate an existing project to the CCPM workflow, with GitHub Issues as the only tracker. Guide the user through this interactively.
 
 ## Your Task
 
@@ -10,9 +10,8 @@ Ask the user these questions (ask all at once):
 
 1. **Do you have existing GitHub issues?** (yes/no)
 2. **Do you have work tracked in docs** (CLAUDE.md, README, TODO files, etc.)? (yes/no)
-3. **Do you have a `.beads/` directory already?** (yes/no)
-4. **Do you have docs/PRD.md and docs/TAD.md?** (yes/no)
-5. **Do you have any work in progress** (uncommitted changes, open PRs)? (yes/no)
+3. **Do you have docs/PRD.md and docs/TAD.md?** (yes/no)
+4. **Do you have any work in progress** (uncommitted changes, open PRs)? (yes/no)
 
 Wait for their answers before proceeding.
 
@@ -21,7 +20,7 @@ Wait for their answers before proceeding.
 ### Step 2: Assess and Plan
 
 Based on their answers, determine the migration scenario:
-- **GitHub issues + no BEADS:** Scenario 1
+- **GitHub issues only:** Scenario 1
 - **Docs only:** Scenario 2
 - **Mixed:** Scenario 3
 - **Nothing formal:** Scenario 4
@@ -41,17 +40,27 @@ Ask: **"Does this plan sound good? Ready to proceed?"**
 Based on the scenario, execute these steps:
 
 #### For all scenarios:
-1. **Check BEADS installation:**
+1. **Check GitHub CLI access:**
    ```bash
-   export PATH="$PATH:/Users/joemc3/.local/bin"
-   ~/.local/bin/bd --version
+   gh auth status
+   gh repo view --json nameWithOwner
    ```
-   If not installed, tell user to install BEADS first (see main README)
+   If not authenticated, ask the user to run `gh auth login` first.
 
-2. **Initialize BEADS if needed:**
+2. **Create the workflow labels if missing:**
    ```bash
-   ~/.local/bin/bd init
+   gh label list
+   gh label create epic --description "Epic - large feature or phase" --color 8B5CF6
+   gh label create task --description "Task - specific work item" --color 3B82F6
+   gh label create P0 --color B60205
+   gh label create P1 --color D93F0B
+   gh label create P2 --color FBCA04
+   gh label create P3 --color 0E8A16
+   gh label create P4 --color C5DEF5
+   gh label create in-progress --color FBCA04
+   gh label create blocked --color 000000
    ```
+   Skip any that already exist.
 
 #### If they have GitHub issues:
 1. **List all open issues:**
@@ -59,28 +68,20 @@ Based on the scenario, execute these steps:
    gh issue list --limit 100
    ```
 
-2. **Classify issues:** Review the list and propose which are epics vs tasks. Ask user for confirmation.
+2. **Classify issues:** Review the list and propose which are epics vs tasks, and a priority for each. Ask user for confirmation.
 
 3. **Label issues:**
    ```bash
    gh issue edit <number> --add-label "epic"
-   gh issue edit <number> --add-label "task"
+   gh issue edit <number> --add-label "task,P2"
    ```
 
-4. **Create BEADS entries:** For each issue:
+4. **Set up relationships:** Ask user about relationships between issues, then edit the task bodies:
+   - Parent epic: a `Part of #N (Epic: Name)` line in the task body
+   - Dependencies: one `Blocked by #N` line per blocker in the task body
+   - Epic checklist: `- [ ] #N` lines in the epic body
    ```bash
-   ~/.local/bin/bd create "<issue title>" -t task/epic -p <priority 0-4>
-   # Note the BEADS ID created
-   ```
-
-5. **Set up dependencies:** Ask user about relationships between issues, then:
-   ```bash
-   ~/.local/bin/bd dep add <child-id> <parent-id> --type parent-child
-   ```
-
-6. **Update issue descriptions:** Add BEADS ID reference to each GitHub issue:
-   ```bash
-   gh issue comment <number> --body "🔗 Tracked in BEADS: bd-<id>"
+   gh issue edit <number> --body-file <edited-body-file>
    ```
 
 #### If they have work in docs only:
@@ -98,18 +99,19 @@ Based on the scenario, execute these steps:
 4. **Create GitHub issues:**
    ```bash
    gh issue create --title "Epic: <name>" --label "epic" --body "<description>"
-   gh issue create --title "Task: <name>" --label "task" --body "<description> Part of #<epic-number>"
+   gh issue create --title "Task: <name>" --label "task,P2" --body "<description>
+
+   Part of #<epic-number>
+   Blocked by #<N>"
    ```
 
-5. **Create BEADS entries:** Same as above scenario
-
-6. **Clean up docs:** Remove task lists from CLAUDE.md/README, replace with note: "See GitHub issues for current work"
+5. **Clean up docs:** Remove task lists from CLAUDE.md/README, replace with note: "See GitHub issues for current work"
 
 #### If they have mixed tracking:
 1. Do both scans (GitHub issues + docs)
 2. Show reconciliation: identify duplicates, conflicts, stale items
 3. Ask user to clarify what's current
-4. Proceed with consolidation to GitHub + BEADS
+4. Consolidate everything into GitHub Issues
 
 #### If they have nothing formal:
 1. **Interview user:** Ask about:
@@ -128,8 +130,8 @@ Based on the scenario, execute these steps:
 4. **Break down into epics and tasks:**
    Based on PRD/TAD, propose epics and tasks. Get approval.
 
-5. **Create issues and BEADS entries:**
-   Same as above scenarios
+5. **Create issues:**
+   Same as above scenarios (or run `/pm-epic-breakdown`)
 
 ---
 
@@ -147,41 +149,37 @@ If they have uncommitted changes or open PRs:
 
 **For open PRs:**
 1. List them: `gh pr list`
-2. Ensure each has a GitHub issue
-3. Create BEADS entries for those issues
-4. Mark BEADS status as `in_progress`
+2. Ensure each has a GitHub issue, and that the PR body says `Closes #N`
+3. Mark those issues in progress:
+   ```bash
+   gh issue edit <number> --add-assignee <pr-author> --add-label in-progress
+   ```
 
 ---
 
-### Step 5: Sync and Verify
+### Step 5: Verify
 
-1. **Sync BEADS:**
+1. **Show results:**
    ```bash
-   ~/.local/bin/bd sync
-   ```
-
-2. **Show results:**
-   ```bash
-   ~/.local/bin/bd stats
-   ~/.local/bin/bd ready --limit 5
    gh issue list --label epic
    gh issue list --label task
+   # Ready work: open, unassigned tasks, by priority label
+   gh issue list --state open --label task --search "no:assignee" --json number,title,labels
    ```
 
-3. **Commit migration:**
+2. **Commit any docs created or changed:**
    ```bash
-   git add .beads/ docs/
+   git add docs/
    git commit -m "chore: migrate to CCPM workflow
 
-   - Initialized BEADS tracking
    - Created/imported GitHub issues
    - Set up project documentation
    - Established epic and task structure"
    ```
 
-4. **Show user the mapping:** Display table of:
-   - GitHub Issue # → BEADS ID
-   - Epic → Child Tasks
+3. **Show user the mapping:** Display table of:
+   - Epic -> Child Tasks (issue numbers)
+   - Dependencies (`Blocked by` lines)
    - Current priorities
 
 ---
@@ -196,7 +194,6 @@ If they have uncommitted changes or open PRs:
 
 2. **Update README.md:**
    - Ensure it mentions the workflow
-   - Add link to MIGRATION.md
    - Update project description if needed
 
 3. **Commit updates:**
@@ -212,9 +209,8 @@ If they have uncommitted changes or open PRs:
 1. **Test the workflow:**
    ```bash
    # Session start protocol
-   export PATH="$PATH:/Users/joemc3/.local/bin"
-   ~/.local/bin/bd sync
-   ~/.local/bin/bd ready --limit 5
+   git pull --rebase
+   /pm-status
    ```
 
 2. **Show dashboard:**
@@ -223,7 +219,7 @@ If they have uncommitted changes or open PRs:
    ```
 
 3. **Provide next steps:**
-   - "Migration complete! ✅"
+   - "Migration complete."
    - Show available work
    - Suggest starting with highest priority task
    - Remind about session start/end protocols
@@ -239,8 +235,8 @@ If they have uncommitted changes or open PRs:
 
 - **Ask before executing destructive actions** (creating many issues, labeling, closing issues)
 - **Show what you'll do before doing it** when working with GitHub issues
-- **If user is unsure about something,** refer them to MIGRATION.md scenarios
-- **If BEADS commands fail,** check that PATH is set and bd is installed
+- **If user is unsure about something,** describe the options and ask
+- **If `gh` commands fail,** check `gh auth status` and that the repo has a GitHub remote
 - **Keep commits logical:** separate migration structure from documentation updates
 - **Validate at each step:** Don't proceed if something fails
 
@@ -249,8 +245,8 @@ If they have uncommitted changes or open PRs:
 ## Remember
 
 Migration is about **enabling the workflow**, not perfection. If user wants to keep things minimal (fewer docs, simpler tracking), that's fine. The core requirement is:
-1. Work has GitHub issues
-2. BEADS tracks those issues
+1. Work has GitHub issues, labeled `epic` or `task` with a priority
+2. Dependencies are recorded as `Blocked by #N` lines
 3. Session protocols can function
 
 Everything else can evolve over time.
