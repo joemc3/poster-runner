@@ -221,7 +221,26 @@ class PosterRequest {
   /// Serializes for Queue Status Characteristic (B) transmission
   ///
   /// Back Office → Front Desk: Sends status update
+  ///
+  /// Carries `posterNumber` and `timestampSent` as well as the status, so the
+  /// Front Desk can record a release for a request it never sent. Badge text,
+  /// order ID, title, source and `isSynced` are never included.
   Map<String, dynamic> toQueueStatusJson() {
+    return {
+      'uniqueId': uniqueId,
+      'status': status.name,
+      'timestampPulled': timestampPulled?.toIso8601String(),
+      'posterNumber': posterNumber,
+      'timestampSent': timestampSent.toIso8601String(),
+    };
+  }
+
+  /// Short form of the Queue Status Characteristic (B) payload
+  ///
+  /// Only `uniqueId`, `status` and `timestampPulled`: what the payload carried
+  /// before Stage 3. The Back Office sends this when the full payload does not
+  /// fit the limit the connected client reported.
+  Map<String, dynamic> toQueueStatusShortJson() {
     return {
       'uniqueId': uniqueId,
       'status': status.name,

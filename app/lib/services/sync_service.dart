@@ -351,24 +351,39 @@ class SyncService {
       final allRequests = await _bleService.readFullQueueSync();
       debugPrint('[Sync Service] Received ${allRequests.length} requests from Back Office');
 
-      // Filter for fulfilled requests (these go in Delivered Audit)
-      final fulfilledRequests =
-          allRequests.where((r) => r.status == RequestStatus.fulfilled).toList();
-
-      debugPrint('[Sync Service] Processing ${fulfilledRequests.length} fulfilled requests');
-
-      // Clear existing delivered audit and replace with authoritative data
-      // This ensures complete reconciliation
-      for (final request in fulfilledRequests) {
-        await _persistenceService.saveToDeliveredAudit(request);
-      }
-
-      debugPrint('[Sync Service] Delivered audit reconciled with ${fulfilledRequests.length} requests');
+      await reconcileDeliveredAudit(_persistenceService, allRequests);
       return true;
     } catch (e) {
       debugPrint('[Sync Service] Failed to read full queue sync: $e');
       return false;
     }
+  }
+
+  /// Save every fulfilled request from a Characteristic C read to the delivered audit
+  ///
+  /// The reconciliation step of [_readFullQueueSync], kept apart so it can be
+  /// tested without BLE. Each record is saved by uniqueId, the same key the live
+  /// status update path uses, so a release that arrives both ways is one record.
+  /// Returns the number of fulfilled requests saved.
+  @visibleForTesting
+  static Future<int> reconcileDeliveredAudit(
+    PersistenceService persistenceService,
+    List<PosterRequest> allRequests,
+  ) async {
+    // Filter for fulfilled requests (these go in Delivered Audit)
+    final fulfilledRequests =
+        allRequests.where((r) => r.status == RequestStatus.fulfilled).toList();
+
+    debugPrint('[Sync Service] Processing ${fulfilledRequests.length} fulfilled requests');
+
+    // Clear existing delivered audit and replace with authoritative data
+    // This ensures complete reconciliation
+    for (final request in fulfilledRequests) {
+      await persistenceService.saveToDeliveredAudit(request);
+    }
+
+    debugPrint('[Sync Service] Delivered audit reconciled with ${fulfilledRequests.length} requests');
+    return fulfilledRequests.length;
   }
 
   // ============================================================================

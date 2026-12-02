@@ -40,6 +40,42 @@ class BleServerService {
 
   List<PosterRequest> _cachedQueue = [];
 
+  // Largest Characteristic B payload the connected client can take, in bytes.
+  // Null until the plugin reports an MTU; forgotten when the client disconnects.
+  int? _maxPayloadBytes;
+
+  /// Bytes of ATT overhead taken off the reported MTU on every platform.
+  ///
+  /// Android reports the ATT MTU (payload is MTU - 3). Apple reports
+  /// `maximumUpdateValueLength`, already a payload size; subtracting 3 there
+  /// too is deliberately conservative.
+  static const int attOverheadBytes = 3;
+
+  /// Largest Characteristic B payload the connected client can take, if known
+  int? get maxPayloadBytes => _maxPayloadBytes;
+
+  /// Encode a Queue Status (B) update, falling back to the short form when needed
+  ///
+  /// Returns the UTF-8 bytes of [PosterRequest.toQueueStatusJson]. When
+  /// [maxPayloadBytes] is given and the full payload is larger, returns the
+  /// short form ([PosterRequest.toQueueStatusShortJson]) instead, which the
+  /// Front Desk handles as before; a release it never sent then reaches it
+  /// through the Characteristic C read on the next reconnect. With no limit
+  /// known, the full payload is returned.
+  static Uint8List statusPayloadBytes(PosterRequest request, {int? maxPayloadBytes}) {
+    final Uint8List full = Uint8List.fromList(utf8.encode(jsonEncode(request.toQueueStatusJson())));
+    if (maxPayloadBytes == null || full.length <= maxPayloadBytes) {
+      return full;
+    }
+    final Uint8List short =
+        Uint8List.fromList(utf8.encode(jsonEncode(request.toQueueStatusShortJson())));
+    debugPrint(
+      '[BLE Server] Status update for ${request.uniqueId} is ${full.length} bytes, over the '
+      'client limit of $maxPayloadBytes; sending the short form (${short.length} bytes)',
+    );
+    return short;
+  }
+
   /// Is currently advertising
   bool get isAdvertising => _isAdvertising;
 
@@ -58,6 +94,7 @@ class BleServerService {
       BlePeripheral.setConnectionStateChangeCallback(_handleConnectionStateChange);
       BlePeripheral.setReadRequestCallback(_handleReadRequest);
       BlePeripheral.setWriteRequestCallback(_handleWriteRequest);
+      BlePeripheral.setMtuChangeCallback(_handleMtuChange);
 
       debugPrint('[BLE Server] Initialization complete');
     } catch (e) {
@@ -188,10 +225,8 @@ class BleServerService {
     debugPrint('[BLE Server] Sending status update for ${request.uniqueId}');
 
     try {
-      // Convert to Queue Status JSON format
-      final payload = request.toQueueStatusJson();
-      final jsonString = jsonEncode(payload);
-      final data = Uint8List.fromList(utf8.encode(jsonString));
+      // Full Queue Status payload, or the short form when it does not fit
+      final Uint8List data = statusPayloadBytes(request, maxPayloadBytes: _maxPayloadBytes);
 
       // Send notification to connected client
       await BlePeripheral.updateCharacteristic(
@@ -232,6 +267,10 @@ class BleServerService {
     debugPrint('');
 
     _isClientConnected = connected;
+    if (!connected) {
+      // The limit belongs to the client that left; the next one reports its own.
+      _maxPayloadBytes = null;
+    }
     onClientConnectionChanged?.call(connected);
 
     if (connected) {
@@ -240,6 +279,18 @@ class BleServerService {
     } else {
       debugPrint('[BLE Server] ❌ Client disconnected');
     }
+  }
+
+  /// Handle an MTU report for the connected client
+  ///
+  /// [mtu] is the ATT MTU on Android and `maximumUpdateValueLength` on Apple;
+  /// the usable payload is taken as [mtu] minus [attOverheadBytes] on both.
+  void _handleMtuChange(String deviceId, int mtu) {
+    _maxPayloadBytes = mtu - attOverheadBytes;
+    debugPrint(
+      '[BLE Server] MTU reported for $deviceId: $mtu '
+      '(status update limit: $_maxPayloadBytes bytes)',
+    );
   }
 
   /// Handle read requests from Front Desk

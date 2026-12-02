@@ -183,7 +183,7 @@ class FrontDeskProvider extends ChangeNotifier {
       // Find the original request in submitted_requests
       final originalRequest = _persistenceService.getSubmittedRequest(uniqueId);
       if (originalRequest == null) {
-        debugPrint('Warning: Received status update for unknown request: $uniqueId');
+        await _recordUnknownRelease(bleMessage, uniqueId, status, timestampPulled);
         return;
       }
 
@@ -205,6 +205,51 @@ class FrontDeskProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('Error handling status update: $e');
     }
+  }
+
+  /// Record a release for a request this Front Desk never sent
+  ///
+  /// A poster released on the Back Office by scan, with no Front Desk request,
+  /// arrives as a status update for an unknown uniqueId. When the update carries
+  /// a poster number and is fulfilled, it is saved to the delivered audit before
+  /// listeners are notified. Anything else (an older Back Office that sends no
+  /// poster number, or a status other than fulfilled) is dropped with a debug line.
+  Future<void> _recordUnknownRelease(
+    Map<String, dynamic> bleMessage,
+    String uniqueId,
+    RequestStatus status,
+    DateTime timestampPulled,
+  ) async {
+    final Object? rawPosterNumber = bleMessage['posterNumber'];
+    final String posterNumber = rawPosterNumber is String ? rawPosterNumber : '';
+    if (posterNumber.trim().isEmpty) {
+      debugPrint('Warning: Status update for unknown request $uniqueId has no poster number; '
+          'dropped');
+      return;
+    }
+    if (status != RequestStatus.fulfilled) {
+      debugPrint('Warning: Status update for unknown request $uniqueId is ${status.name}, '
+          'not fulfilled; dropped');
+      return;
+    }
+
+    final Object? rawSent = bleMessage['timestampSent'];
+    final DateTime timestampSent =
+        (rawSent is String ? DateTime.tryParse(rawSent) : null) ?? timestampPulled;
+
+    final PosterRequest released = PosterRequest(
+      uniqueId: uniqueId,
+      posterNumber: posterNumber,
+      timestampSent: timestampSent,
+      timestampPulled: timestampPulled,
+      status: status,
+      isSynced: true, // Received via BLE, so it's synced
+    );
+
+    // Write-immediately: saved before the screen is told
+    await _persistenceService.saveToDeliveredAudit(released);
+    debugPrint('Recorded release of $posterNumber ($uniqueId) not sent from this Front Desk');
+    notifyListeners();
   }
 
   /// Clear all delivered audit entries
