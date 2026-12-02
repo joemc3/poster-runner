@@ -38,6 +38,12 @@ make check   # flutter analyze, then flutter test, in app/; must exit 0 before a
 make tidy    # stops whatever a session here started (the macOS app run from app/build); says so when nothing is running
 ```
 
+To see scan to release in the real macOS app (no scanner needed; isolated Hive store, scans sent as fast timed key events, screenshot path printed at the end):
+
+```bash
+cd app && flutter test integration_test/back_office_scan_driver_test.dart -d macos
+```
+
 `make check` is the one check command for this repository. `make tidy` is the cleanup step at the end of every session; this project uses no containers or shared data, so it only stops local processes.
 
 ### Development

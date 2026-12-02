@@ -6,7 +6,7 @@
 #               exits on its own. It says so when there is nothing to stop.
 
 APP_DIR := $(CURDIR)/app
-BUILD_DIR := $(APP_DIR)/build/macos
+
 
 .PHONY: check tidy
 
@@ -16,7 +16,7 @@ check:
 
 tidy:
 	@found=0; \
-	for pattern in "$(BUILD_DIR)/Build/Products"; do \
+	for pattern in "Build/Products/[A-Za-z]*/prunner.app/Contents/MacOS/prunner"; do \
 	  pids=$$(pgrep -f "$$pattern" || true); \
 	  if [ -n "$$pids" ]; then \
 	    found=1; \
