@@ -40,14 +40,14 @@ We need three main characteristics for reliable, bidirectional data exchange.
 
 An indication cannot be split, so the whole payload must fit in one packet. A realistic status update (a 36-character `uniqueId`, a 10-character poster number such as `T5B-SPCA-9`, local ISO 8601 timestamps with microseconds) is 192 bytes in the full form, 147 bytes in the middle form and 119 bytes in the short form. The Front Desk requests a 512-byte MTU, which leaves 509 bytes of payload, so the full form fits. An Apple central picks its own MTU, however (`requestMtu` cannot raise it there); at an MTU of 185 the limit is 182 bytes: the full form does not fit, and the middle form does.
 
-The Back Office therefore records the limit for the connected client from the `ble_peripheral` MTU callback (`setMtuChangeCallback`). What the plugin reports differs by platform:
+The Back Office therefore records a limit for each client, by device, from the `ble_peripheral` MTU callback (`setMtuChangeCallback`). What the plugin reports differs by platform:
 
 - **Android Back Office:** the ATT MTU. The limit is the reported value minus 3 bytes of ATT overhead (512 gives 509).
 - **Apple Back Office (iOS, macOS):** `maximumUpdateValueLength` of the subscribed central, which is already a payload size. It is used as is (182 at an MTU of 185).
 
-The limit is forgotten when the client disconnects and when it unsubscribes from Characteristic B. An Apple Back Office gets no connection callback from the plugin, so there the unsubscribe is what clears it; the plugin reports a fresh limit when a central subscribes.
+A notification goes to every subscribed client, so the smallest of the recorded limits applies (`BleServerService.smallestLimit`); with none recorded there is no limit. A device's limit is removed when that device disconnects and when it unsubscribes from Characteristic B; a disconnect that carries no usable device id removes them all. An Apple Back Office gets no connection callback from the plugin, so there the unsubscribe is what removes it; the plugin reports a fresh limit when a central subscribes. Characteristics are matched with `BleServerService.sameUuid`, which ignores case and expands a short id (such as `A002`, which CoreBluetooth may report) to the full Bluetooth base UUID.
 
-- No limit reported yet: the full payload is sent.
+- No limit recorded: the full payload is sent.
 - Full payload fits the limit: the full payload is sent.
 - Full payload is larger than the limit, middle form fits: the middle form is sent, and the Back Office logs it. The Front Desk handles it for a request it sent exactly as before, and records a release it never sent with `timestampPulled` standing in for the time sent.
 - Middle form is larger than the limit too: the short form is sent, and the Back Office logs it. The Front Desk handles the short form for a request it sent exactly as before. A release it never sent is not recorded from the short form; it reaches the Front Desk through the Characteristic C read on the next reconnect.
@@ -62,7 +62,11 @@ The limit is forgotten when the client disconnects and when it unsubscribes from
 
 Each record in the array carries `uniqueId`, `posterNumber`, `timestampSent`, `timestampPulled` and `status`. Local fields (badge text, order ID, title, source, sync flag) are excluded. The payload did not change with the status update change above.
 
-**Long reads.** A value longer than the client's MTU allows is read in parts: the client sends Read Blob requests at a growing offset. `ble_peripheral` 2.4.0 does not slice the value itself (on Android it replies at `offset ?: 0` with the value we return; on Apple it sets `request.value` to our data), so `BleServerService._handleReadRequest` builds the whole list and returns the part from the requested `offset`, with the offset set (`BleServerService.readResultAtOffset`). An offset equal to the length returns an empty value; an offset past the end returns an error status and an empty value.
+**Long reads.** A value longer than the client's MTU allows is read in parts: the client sends Read Blob requests at a growing offset. `ble_peripheral` 2.4.0 does not slice the value itself (on Android it replies at `offset ?: 0` with the value we return; on Apple it sets `request.value` to our data), so `BleServerService._handleReadRequest` returns the part of the whole list from the requested `offset`, with the offset set (`BleServerService.readResultAtOffset`).
+
+The parts of one long read must come from one value: if the queue changed between two parts and each were encoded afresh, the client would join two different lists. So a read at offset 0 encodes the list and keeps those bytes as a snapshot for that device, and the device's reads at a later offset are served from its snapshot (`LongReadSnapshots`). Each new read at offset 0 takes a fresh snapshot; each device has its own; a device's snapshot is dropped when it disconnects. A later offset with no snapshot (the offset-0 read was missed) is served from a fresh encoding.
+
+An offset equal to the length returns an empty value. An offset past the end (or negative) also gets an empty value with a success status, because that is what the platform really sends: `ble_peripheral` 2.4.0 ignores `status` on a read reply (Apple answers success whenever the value is non-null; Android sends `GATT_SUCCESS`), and turns a null result into a one-byte `0x00` success (`lib/src/pigeon/ble_callback_handler.dart`, `onReadRequest`). Neither an error status nor a null result reaches the client as a failure.
 
 **Open item:** a list over 512 bytes, the ATT maximum attribute length, cannot be read whole, whatever the offset handling; it needs paging, which is not built. Confirming that a short list (2 to 3 records) reads whole after a reconnect at the real MTU is on the hardware test checklist in `docs/plans/scan-to-release.md`.
 

@@ -4,6 +4,40 @@ import 'package:flutter/foundation.dart';
 import 'package:ble_peripheral/ble_peripheral.dart';
 import '../models/poster_request.dart';
 
+/// Per-device snapshots of a long Characteristic C value
+///
+/// A client reads a value longer than its MTU allows as a series of reads at
+/// growing offsets. If the queue changed between two of those reads and each
+/// were encoded afresh, the client would join parts of two different values.
+/// So a read at offset 0 encodes the value and keeps those bytes for that
+/// device, and its later reads (offset above 0) are served from them.
+class LongReadSnapshots {
+  final Map<String, Uint8List> _byDevice = <String, Uint8List>{};
+
+  /// The bytes a read by [deviceId] at [offset] is served from
+  ///
+  /// At offset 0, [encode] is called and its bytes become the device's
+  /// snapshot. At a later offset, the device's snapshot is returned; if it has
+  /// none (the offset-0 read was missed), [encode] is called and not kept.
+  Uint8List bytesFor(String deviceId, int offset, Uint8List Function() encode) {
+    if (offset == 0) {
+      final Uint8List bytes = encode();
+      _byDevice[deviceId] = bytes;
+      return bytes;
+    }
+    return _byDevice[deviceId] ?? encode();
+  }
+
+  /// Whether [deviceId] has a snapshot
+  bool hasSnapshot(String deviceId) => _byDevice.containsKey(deviceId);
+
+  /// Forget the snapshot of [deviceId] (it disconnected)
+  void drop(String deviceId) => _byDevice.remove(deviceId);
+
+  /// Forget every snapshot
+  void clear() => _byDevice.clear();
+}
+
 /// BLE Server Service (Back Office GATT Server)
 ///
 /// Handles Bluetooth Low Energy GATT server functionality for Back Office device.
@@ -40,11 +74,16 @@ class BleServerService {
 
   List<PosterRequest> _cachedQueue = [];
 
-  // Largest Characteristic B payload the connected client can take, in bytes.
-  // Null until the plugin reports an MTU; forgotten when the client disconnects
-  // or unsubscribes from Characteristic B (an Apple Back Office gets no
-  // connection callback, so the unsubscribe is the reliable signal there).
-  int? _maxPayloadBytes;
+  // Characteristic C bytes per device, taken at offset 0 of each long read.
+  final LongReadSnapshots _longReads = LongReadSnapshots();
+
+  // Largest Characteristic B payload each client can take, in bytes, by device.
+  // Filled from the plugin's MTU reports; a device's entry is removed when it
+  // disconnects or unsubscribes from Characteristic B (an Apple Back Office
+  // gets no connection callback, so the unsubscribe is the reliable signal
+  // there). A notification goes to every subscribed client, so the smallest
+  // entry applies.
+  final Map<String, int> _payloadLimits = <String, int>{};
 
   /// Bytes of ATT overhead in a notification or indication (opcode and handle).
   ///
@@ -52,8 +91,34 @@ class BleServerService {
   /// the plugin reports `maximumUpdateValueLength`, already a payload size.
   static const int attOverheadBytes = 3;
 
-  /// Largest Characteristic B payload the connected client can take, if known
-  int? get maxPayloadBytes => _maxPayloadBytes;
+  /// Largest Characteristic B payload every known client can take, if known
+  ///
+  /// The smallest of the per-device limits; null when no device has reported.
+  int? get maxPayloadBytes => smallestLimit(_payloadLimits.values);
+
+  /// The smallest of [limits], or null when there are none
+  static int? smallestLimit(Iterable<int> limits) {
+    int? smallest;
+    for (final int limit in limits) {
+      if (smallest == null || limit < smallest) smallest = limit;
+    }
+    return smallest;
+  }
+
+  /// Whether two characteristic or service UUIDs name the same attribute
+  ///
+  /// Case is ignored, and a 16-bit (4 hex digits) or 32-bit (8 hex digits)
+  /// short form is expanded to the Bluetooth base UUID
+  /// (`0000XXXX-0000-1000-8000-00805F9B34FB`) first, because CoreBluetooth may
+  /// report a characteristic in its short form ('A002').
+  static bool sameUuid(String a, String b) => _fullUuid(a) == _fullUuid(b);
+
+  static String _fullUuid(String uuid) {
+    final String upper = uuid.trim().toUpperCase();
+    if (upper.length == 4) return '0000$upper-0000-1000-8000-00805F9B34FB';
+    if (upper.length == 8) return '$upper-0000-1000-8000-00805F9B34FB';
+    return upper;
+  }
 
   /// The payload limit for a value the plugin reported in its MTU callback
   ///
@@ -104,11 +169,16 @@ class BleServerService {
   /// A client reads a value longer than its MTU allows with Read Blob requests,
   /// each at a growing offset, and ble_peripheral passes our value through as
   /// is. So the reply is [data] from [offset] on, with the offset set. An offset
-  /// equal to the length gives an empty value (the end); an offset beyond it is
-  /// an error (non-zero status, empty value).
+  /// equal to the length gives an empty value (the end). An offset beyond the
+  /// end, or a negative one, also gives an empty value with status 0: that is
+  /// what the platform really sends. ble_peripheral 2.4.0 ignores `status` on
+  /// a read reply (Apple answers success whenever the value is non-null,
+  /// Android sends GATT_SUCCESS), and turns a null result into a one-byte
+  /// [0x00] success (lib/src/pigeon/ble_callback_handler.dart, onReadRequest),
+  /// so neither an error status nor null would reach the client as a failure.
   static ReadRequestResult readResultAtOffset(Uint8List data, int offset) {
     if (offset < 0 || offset > data.length) {
-      return ReadRequestResult(value: Uint8List(0), offset: offset, status: 1); // Error
+      return ReadRequestResult(value: Uint8List(0), offset: offset, status: 0);
     }
     return ReadRequestResult(
       value: data.sublist(offset), // a copy, not a view, for the platform channel
@@ -268,7 +338,7 @@ class BleServerService {
 
     try {
       // Full Queue Status payload, or the short form when it does not fit
-      final Uint8List data = statusPayloadBytes(request, maxPayloadBytes: _maxPayloadBytes);
+      final Uint8List data = statusPayloadBytes(request, maxPayloadBytes: maxPayloadBytes);
 
       // Send notification to connected client
       await BlePeripheral.updateCharacteristic(
@@ -310,8 +380,15 @@ class BleServerService {
 
     _isClientConnected = connected;
     if (!connected) {
-      // The limit belongs to the client that left; the next one reports its own.
-      _maxPayloadBytes = null;
+      // The limit and the read snapshot belong to the client that left; the
+      // next one reports its own. Without a usable device id, forget them all.
+      if (deviceId.isEmpty) {
+        _payloadLimits.clear();
+        _longReads.clear();
+      } else {
+        _payloadLimits.remove(deviceId);
+        _longReads.drop(deviceId);
+      }
     }
     onClientConnectionChanged?.call(connected);
 
@@ -329,18 +406,19 @@ class BleServerService {
   /// payload size) on Apple; see [payloadLimitFromReported].
   void _handleMtuChange(String deviceId, int mtu) {
     final bool reportsAttMtu = defaultTargetPlatform == TargetPlatform.android;
-    _maxPayloadBytes = payloadLimitFromReported(mtu, reportsAttMtu: reportsAttMtu);
+    _payloadLimits[deviceId] = payloadLimitFromReported(mtu, reportsAttMtu: reportsAttMtu);
     debugPrint(
       '[BLE Server] MTU reported for $deviceId: $mtu '
       '(${reportsAttMtu ? 'ATT MTU' : 'maximum update length'}; '
-      'status update limit: $_maxPayloadBytes bytes)',
+      'limit for this device: ${_payloadLimits[deviceId]} bytes, '
+      'status update limit: $maxPayloadBytes bytes)',
     );
   }
 
   /// Handle a client subscribing to or unsubscribing from a characteristic
   ///
-  /// An unsubscribe from Queue Status (B) clears the payload limit: the client
-  /// that reported it is no longer listening, and the next one reports its own.
+  /// An unsubscribe from Queue Status (B) removes that device's payload limit:
+  /// it is no longer listening, so its limit no longer bounds status updates.
   void _handleSubscriptionChange(
     String deviceId,
     String characteristicId,
@@ -351,10 +429,12 @@ class BleServerService {
       '[BLE Server] Subscription change from $deviceId: char=$characteristicId, '
       'subscribed=$isSubscribed',
     );
-    if (!isSubscribed &&
-        characteristicId.toLowerCase() == queueStatusCharacteristicUuid.toLowerCase()) {
-      _maxPayloadBytes = null;
-      debugPrint('[BLE Server] Client unsubscribed from Queue Status; status update limit cleared');
+    if (!isSubscribed && sameUuid(characteristicId, queueStatusCharacteristicUuid)) {
+      _payloadLimits.remove(deviceId);
+      debugPrint(
+        '[BLE Server] $deviceId unsubscribed from Queue Status; its limit removed '
+        '(status update limit now: $maxPayloadBytes bytes)',
+      );
     }
   }
 
@@ -363,21 +443,27 @@ class BleServerService {
   /// Used for Full Queue Sync Characteristic (C)
   ///
   /// Note: This callback must be synchronous. For async operations, cache the data beforehand.
+  ///
+  /// A read at offset 0 snapshots the encoded queue for the device; its later
+  /// reads are served from that snapshot ([LongReadSnapshots]). A read past
+  /// the end gets an empty success; see [readResultAtOffset].
   ReadRequestResult? _handleReadRequest(
       String deviceId, String characteristicId, int offset, Uint8List? value) {
     debugPrint('[BLE Server] Read request from $deviceId: char=$characteristicId, offset=$offset');
 
     // Only handle reads for Full Queue Sync Characteristic (C)
-    if (characteristicId.toLowerCase() == fullQueueSyncCharacteristicUuid.toLowerCase()) {
+    if (sameUuid(characteristicId, fullQueueSyncCharacteristicUuid)) {
       try {
-        final jsonString = jsonEncode(_cachedQueue.map((r) => r.toJson()).toList());
-        final data = Uint8List.fromList(utf8.encode(jsonString));
+        final Uint8List data = _longReads.bytesFor(deviceId, offset, _encodeFullQueue);
 
         debugPrint(
-          '[BLE Server] Full queue sync read - ${_cachedQueue.length} items, '
-          '${data.length} bytes, returning from offset $offset',
+          '[BLE Server] Full queue sync read - ${data.length} bytes, returning from offset '
+          '$offset${offset == 0 ? ' (new snapshot, ${_cachedQueue.length} items)' : ''}',
         );
 
+        if (offset < 0 || offset > data.length) {
+          debugPrint('[BLE Server] Read offset $offset is past the end; answering with an empty value');
+        }
         return readResultAtOffset(data, offset);
       } catch (e) {
         debugPrint('[BLE Server] Failed to handle read request: $e');
@@ -417,7 +503,7 @@ class BleServerService {
     debugPrint('[BLE Server] Write request from $deviceId: char=$characteristicId, offset=$offset, ${value.length} bytes');
 
     // Only handle writes for Request Characteristic (A)
-    if (characteristicId.toLowerCase() == requestCharacteristicUuid.toLowerCase()) {
+    if (sameUuid(characteristicId, requestCharacteristicUuid)) {
       // Append incoming data to the buffer for this device
       final currentBuffer = _writeBuffers[deviceId] ?? [];
       _writeBuffers[deviceId] = currentBuffer..addAll(value);
@@ -442,6 +528,10 @@ class BleServerService {
       status: 1, // Error
     );
   }
+
+  /// The full queue as Characteristic C bytes (a JSON array, UTF-8)
+  Uint8List _encodeFullQueue() =>
+      Uint8List.fromList(utf8.encode(jsonEncode(_cachedQueue.map((r) => r.toJson()).toList())));
 
   /// Process the write buffer for a device
   void _processWriteBuffer(String deviceId) {

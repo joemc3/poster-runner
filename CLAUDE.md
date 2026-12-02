@@ -266,12 +266,12 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
    - Three forms, the largest that fits the limit the client reported is sent (`BleServerService.statusPayloadBytes`; no limit known means the full form). An indication cannot be split, and an Apple central picks its own MTU (185 gives a 182-byte limit).
    - Middle form: `{uniqueId, status, timestampPulled, posterNumber}` (about 147 bytes). The Front Desk still records a release it never sent, with `timestampPulled` as the time sent.
    - Short form: `{uniqueId, status, timestampPulled}` (about 119 bytes), when the middle form does not fit either. A release the Front Desk never sent then reaches it through Characteristic C on the next reconnect.
-   - The limit comes from the `ble_peripheral` MTU callback: minus 3 on Android (it reports the ATT MTU), as is on iOS and macOS (it reports `maximumUpdateValueLength`). It is cleared when the client disconnects or unsubscribes from B.
+   - The limit comes from the `ble_peripheral` MTU callback: minus 3 on Android (it reports the ATT MTU), as is on iOS and macOS (it reports `maximumUpdateValueLength`). The limit is kept per device and the smallest applies; a device's limit is removed when it disconnects or unsubscribes from B. Characteristics are matched with `BleServerService.sameUuid` (case ignored, a short id such as `A002` expanded to the full base UUID).
    - Badge text, order ID and title are never sent.
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk
-   - Read operation; a long value is read in parts, and `_handleReadRequest` returns the part from the requested offset
+   - Read operation; a long value is read in parts, and `_handleReadRequest` returns the part from the requested offset. A read at offset 0 snapshots the encoded list for that device, and its later offsets are served from that snapshot (`LongReadSnapshots`), so a change mid-read cannot tear the value; the snapshot is dropped on disconnect. A read past the end gets an empty success (`ble_peripheral` 2.4.0 ignores `status` on read replies and turns a null result into a `0x00` success)
    - Payload: Full array of all requests. A list over 512 bytes (the ATT maximum attribute length) cannot be read whole; paging is not built
 
 ### Persistence Strategy
@@ -768,7 +768,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text
 - `test/screens/back_office/fulfilled_log_search_test.dart` - Delivered log search fields and the Clear All confirmation text
 - `test/screens/back_office/delivered_log_screen_test.dart` - Delivered log widget tests: recipient lines, search by badge, Clear All emptying the log and the review count
-- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform, and Characteristic C reads at an offset
+- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, and Characteristic C reads at an offset from a per-device snapshot
 - `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 
 **Test Coverage:** Low - models, Back Office provider, persistence, scanning, Front Desk status updates and the status payload size; no tests against a BLE device yet

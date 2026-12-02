@@ -158,11 +158,16 @@ void main() {
       expect(result.value, isEmpty);
     });
 
-    test('an offset past the end is an error with an empty value', () {
-      final result = BleServerService.readResultAtOffset(data, data.length + 1);
-      expect(result.status, isNot(0));
-      expect(result.status, isNotNull);
-      expect(result.value, isEmpty);
+    // ble_peripheral 2.4.0 ignores `status` on a read reply and turns a null
+    // result into a [0x00] success (lib/src/pigeon/ble_callback_handler.dart),
+    // so an empty success is what the client gets either way; say so plainly.
+    test('an offset past the end, or negative, is an empty success', () {
+      for (final int offset in <int>[data.length + 1, data.length + 500, -1]) {
+        final result = BleServerService.readResultAtOffset(data, offset);
+        expect(result.status, 0, reason: 'offset $offset');
+        expect(result.offset, offset, reason: 'offset $offset');
+        expect(result.value, isEmpty, reason: 'offset $offset');
+      }
     });
 
     test('the parts read in order rebuild the value', () {
@@ -179,6 +184,154 @@ void main() {
         if (part.length < 184) break;
       }
       expect(rebuilt, data);
+    });
+  });
+
+  group('LongReadSnapshots (Characteristic C read snapshot per device)', () {
+    Uint8List bytesOf(String text) => Uint8List.fromList(utf8.encode(text));
+
+    test('a change between offset 0 and a later offset does not change the bytes served', () {
+      final LongReadSnapshots snapshots = LongReadSnapshots();
+      String source = 'first value, long enough to need two reads';
+      Uint8List encode() => bytesOf(source);
+
+      final Uint8List atZero = snapshots.bytesFor('dev-1', 0, encode);
+      source = 'second value, changed in the middle of the long read';
+      final Uint8List later = snapshots.bytesFor('dev-1', 22, encode);
+
+      expect(later, same(atZero));
+      expect(utf8.decode(later), 'first value, long enough to need two reads');
+
+      // Served through readResultAtOffset, the parts join into the first value.
+      final List<int> rebuilt = <int>[
+        ...BleServerService.readResultAtOffset(atZero, 0).value.take(22),
+        ...BleServerService.readResultAtOffset(later, 22).value,
+      ];
+      expect(utf8.decode(rebuilt), 'first value, long enough to need two reads');
+    });
+
+    test('a new offset-0 read takes a fresh snapshot', () {
+      final LongReadSnapshots snapshots = LongReadSnapshots();
+      String source = 'old';
+      Uint8List encode() => bytesOf(source);
+
+      snapshots.bytesFor('dev-1', 0, encode);
+      source = 'new';
+      expect(utf8.decode(snapshots.bytesFor('dev-1', 0, encode)), 'new');
+      source = 'newer';
+      expect(utf8.decode(snapshots.bytesFor('dev-1', 1, encode)), 'new');
+    });
+
+    test('separate devices have separate snapshots', () {
+      final LongReadSnapshots snapshots = LongReadSnapshots();
+      String source = 'for device one';
+      Uint8List encode() => bytesOf(source);
+
+      snapshots.bytesFor('dev-1', 0, encode);
+      source = 'for device two';
+      snapshots.bytesFor('dev-2', 0, encode);
+      source = 'changed again';
+
+      expect(utf8.decode(snapshots.bytesFor('dev-1', 4, encode)), 'for device one');
+      expect(utf8.decode(snapshots.bytesFor('dev-2', 4, encode)), 'for device two');
+    });
+
+    test('a later offset with no snapshot encodes fresh and keeps nothing', () {
+      final LongReadSnapshots snapshots = LongReadSnapshots();
+      int calls = 0;
+      Uint8List encode() {
+        calls++;
+        return bytesOf('value $calls');
+      }
+
+      expect(utf8.decode(snapshots.bytesFor('dev-1', 3, encode)), 'value 1');
+      expect(snapshots.hasSnapshot('dev-1'), isFalse);
+      expect(utf8.decode(snapshots.bytesFor('dev-1', 3, encode)), 'value 2');
+    });
+
+    test('drop forgets one device; clear forgets all', () {
+      final LongReadSnapshots snapshots = LongReadSnapshots();
+      Uint8List encode() => bytesOf('x');
+      snapshots.bytesFor('dev-1', 0, encode);
+      snapshots.bytesFor('dev-2', 0, encode);
+
+      snapshots.drop('dev-1');
+      expect(snapshots.hasSnapshot('dev-1'), isFalse);
+      expect(snapshots.hasSnapshot('dev-2'), isTrue);
+
+      snapshots.clear();
+      expect(snapshots.hasSnapshot('dev-2'), isFalse);
+    });
+  });
+
+  group('BleServerService.sameUuid', () {
+    test('a 4-character id matches its full Bluetooth base UUID', () {
+      expect(
+        BleServerService.sameUuid('A002', BleServerService.queueStatusCharacteristicUuid),
+        isTrue,
+      );
+      expect(
+        BleServerService.sameUuid(BleServerService.fullQueueSyncCharacteristicUuid, 'a003'),
+        isTrue,
+      );
+    });
+
+    test('an 8-character id matches its full Bluetooth base UUID', () {
+      expect(
+        BleServerService.sameUuid('0000a001', BleServerService.requestCharacteristicUuid),
+        isTrue,
+      );
+    });
+
+    test('case is ignored', () {
+      expect(
+        BleServerService.sameUuid(
+          '0000a002-0000-1000-8000-00805f9b34fb',
+          BleServerService.queueStatusCharacteristicUuid,
+        ),
+        isTrue,
+      );
+    });
+
+    test('a different id does not match', () {
+      expect(
+        BleServerService.sameUuid('A001', BleServerService.queueStatusCharacteristicUuid),
+        isFalse,
+      );
+      expect(
+        BleServerService.sameUuid(
+          '0000A002-0000-1000-8000-00805F9B34FC',
+          BleServerService.queueStatusCharacteristicUuid,
+        ),
+        isFalse,
+      );
+      expect(
+        BleServerService.sameUuid('A002', '0000A002-0000-1000-8000-00805F9B34FC'),
+        isFalse,
+      );
+    });
+  });
+
+  group('BleServerService.smallestLimit (payload limit per device)', () {
+    test('no devices: no limit', () {
+      expect(BleServerService.smallestLimit(<int>[]), isNull);
+    });
+
+    test('one device: its limit', () {
+      expect(BleServerService.smallestLimit(<int>[509]), 509);
+    });
+
+    test('several devices: the smallest applies', () {
+      expect(BleServerService.smallestLimit(<int>[509, 182, 244]), 182);
+    });
+
+    test('removing the smallest device raises the limit to the next', () {
+      final Map<String, int> limits = <String, int>{'a': 509, 'b': 182};
+      expect(BleServerService.smallestLimit(limits.values), 182);
+      limits.remove('b');
+      expect(BleServerService.smallestLimit(limits.values), 509);
+      limits.remove('a');
+      expect(BleServerService.smallestLimit(limits.values), isNull);
     });
   });
 }
