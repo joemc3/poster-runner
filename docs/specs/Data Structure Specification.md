@@ -47,11 +47,11 @@ When transmitting data over the BLE characteristics:
 
 - **Request Characteristic (A):** The Front Desk will serialize the **`uniqueId`**, **`posterNumber`**, and **`timestampSent`** fields of the newly created `PosterRequest` object.
     
-- **Queue Status Characteristic (B):** The Back Office will serialize the **`uniqueId`**, the new **`status`** (`PULLED`), and **`timestampPulled`** for the status update.
+- **Queue Status Characteristic (B):** The Back Office will serialize the **`uniqueId`**, the new **`status`** (`fulfilled`), **`timestampPulled`**, **`posterNumber`** and **`timestampSent`** for the status update (`toQueueStatusJson`). The poster number and time sent let the Front Desk record a release for a request it never sent. When this full payload does not fit the limit the connected client reported, the Back Office sends the middle form if it fits: the same fields without **`timestampSent`** (`toQueueStatusMediumJson`); the Front Desk then uses `timestampPulled` as the time sent for a release it never sent. When the middle form does not fit either, it sends the short form: **`uniqueId`**, **`status`** and **`timestampPulled`** only (`toQueueStatusShortJson`). See the BLE GATT Architecture Design for the sizes.
     
 - **Full Queue Sync Characteristic (C):** The Back Office will send an array of **all** `PosterRequest` objects for the day (active and fulfilled), each serialized with `uniqueId`, `posterNumber`, `timestampSent`, `timestampPulled` and `status`. Local fields are excluded.
 
-None of the local fields (`isSynced`, `releasedToBadge`, `orderId`, `posterTitle`, `source`) is serialized on any characteristic.
+None of the local fields (`isSynced`, `releasedToBadge`, `orderId`, `posterTitle`, `source`) is serialized on any characteristic, including all three forms of the Characteristic B status update.
     
 
 This structure is concise and provides all the necessary data points for the application's required sorting and auditing features.

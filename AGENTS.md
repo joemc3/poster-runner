@@ -26,7 +26,8 @@
 **Key Methods:**
 - `toJson()`/`fromJson()`: Full serialization
 - `toRequestCharacteristicJson()`: BLE Characteristic A format
-- `toQueueStatusJson()`: BLE Characteristic B format
+- `toQueueStatusJson()`: BLE Characteristic B format (`uniqueId`, `status`, `timestampPulled`, `posterNumber`, `timestampSent`)
+- `toQueueStatusShortJson()`: short Characteristic B form (`uniqueId`, `status`, `timestampPulled`), sent when the full form does not fit the client's reported limit
 
 ## Build / Lint / Test Commands
 - **Install deps:** `flutter pub get`

@@ -4,8 +4,11 @@
 // including BLE advertising) against a Hive store in a temporary directory, so
 // it never touches the app's own data. Scans are delivered as fast keyboard
 // input: timed key events, 10 ms apart and ended by Enter, through the same
-// HardwareKeyboard handler a Bluetooth HID scanner feeds. At the end it saves a
-// screenshot of the Back Office screen and prints its path.
+// HardwareKeyboard handler a Bluetooth HID scanner feeds. It saves a screenshot
+// of the Back Office queue, then adds one release with a title and a vCard
+// badge, opens the Delivered log and saves a screenshot of it, opens Clear All
+// and saves a screenshot of the confirmation, then confirms it. Each screenshot
+// path is printed with a SCREENSHOT: prefix.
 //
 // Run from app/:  flutter test integration_test/back_office_scan_driver_test.dart -d macos
 
@@ -23,6 +26,7 @@ import 'package:provider/provider.dart';
 import 'package:app/main.dart' as app;
 import 'package:app/providers/back_office_provider.dart';
 import 'package:app/screens/back_office/back_office_home.dart';
+import 'package:app/screens/back_office/fulfilled_log_screen.dart';
 import 'package:app/services/persistence_service.dart';
 
 void main() {
@@ -64,6 +68,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate,
         const Duration(seconds: 10));
+  }
+
+  /// Save the widget under [boundaryKey] as [name] in [dir] and print its path.
+  Future<void> screenshot(GlobalKey boundaryKey, Directory dir, String name) async {
+    final RenderRepaintBoundary boundary =
+        boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final ui.Image image = await boundary.toImage(pixelRatio: 2);
+    final ByteData? png = await image.toByteData(format: ui.ImageByteFormat.png);
+    final File shot = File('${dir.path}/$name');
+    await shot.writeAsBytes(png!.buffer.asUint8List());
+    // ignore: avoid_print
+    print('SCREENSHOT: ${shot.path}');
   }
 
   testWidgets('Back Office: badge then poster, review list count', (WidgetTester tester) async {
@@ -143,17 +159,58 @@ void main() {
     // Let the last SnackBar clear, then capture the screen.
     await Future<void>.delayed(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    final RenderRepaintBoundary boundary =
-        boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-    final ui.Image image = await boundary.toImage(pixelRatio: 2);
-    final ByteData? png = await image.toByteData(format: ui.ImageByteFormat.png);
-    final File shot = File('${dir.path}/back_office_review_count.png');
-    await shot.writeAsBytes(png!.buffer.asUint8List());
-    // ignore: avoid_print
-    print('SCREENSHOT: ${shot.path}');
+    await screenshot(boundaryKey, dir, 'back_office_review_count.png');
     // ignore: avoid_print
     print('QUEUE: ${backOffice.activeQueue.map((r) => r.posterNumber).toList()} '
         'REVIEW: ${backOffice.reviewItems.map((r) => r.kind.name).toList()} '
         'RELEASED: ${backOffice.getFulfilledRequests().map((r) => '${r.posterNumber}->${r.releasedToBadge}').toList()}');
+
+    // One release with a title and a multi-line vCard badge. Not a scan: the
+    // poster barcode format (OrderNumber_PosterNumber) carries no title, so the
+    // only way a title reaches a record today is the provider's release API.
+    final released = await backOffice.releaseUnqueued(
+      'P-204',
+      badge: 'BEGIN:VCARD\nVERSION:3.0\nFN:Ada Lovelace\nORG:Analytical Engines\n'
+          'EMAIL:ada@example.org\nTEL:+1 555 0100\nEND:VCARD',
+      orderId: '006RSNA26',
+      posterTitle: 'Graphene at scale: a field study',
+    );
+    expect(released, isNotNull);
+    await tester.pumpAndSettle();
+
+    // The Delivered log: the row shows who received it, and the order and title.
+    await tester.tap(find.text('Delivered'));
+    await tester.pumpAndSettle();
+    await Future<void>.delayed(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.byType(FulfilledLogScreen), findsOneWidget);
+    expect(find.textContaining('FN:Ada Lovelace'), findsOneWidget);
+    expect(find.textContaining('Graphene at scale: a field study'), findsOneWidget);
+    expect(find.text('Order 006RSNA26 - Graphene at scale: a field study'), findsOneWidget);
+    await screenshot(boundaryKey, dir, 'delivered_log_recipient_title.png');
+
+    // Clear All from the settings menu: the confirmation names the review list.
+    await tester.tap(find.descendant(
+        of: find.byType(FulfilledLogScreen), matching: find.byIcon(Icons.settings)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear All'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.textContaining('the 2 item(s) on the review list')),
+        findsOneWidget);
+    await screenshot(boundaryKey, dir, 'clear_all_dialog.png');
+
+    // Confirm: the delivered log and the review list are both empty.
+    await tester.tap(find.widgetWithText(TextButton, 'Clear All'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(backOffice.reviewCount, 0);
+    expect(backOffice.getFulfilledCount(), 0);
+    expect(find.text('No fulfilled posters yet'), findsOneWidget);
+    // ignore: avoid_print
+    print('AFTER CLEAR ALL: REVIEW ${backOffice.reviewCount} DELIVERED ${backOffice.getFulfilledCount()}');
   });
 }

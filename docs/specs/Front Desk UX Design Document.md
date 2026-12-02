@@ -77,7 +77,7 @@ This screen is for quickly verifying if a specific poster has been fulfilled by 
 
 #### **Screen Description**
 
-- A list view of all fulfilled posters for the current operational period.
+- A list view of all fulfilled posters for the current operational period. This includes posters released on the Back Office (for example by scan) without a Front Desk request.
     
 - Crucially, this list is **sorted by Poster Number** for quick client lookup.
     
@@ -122,7 +122,7 @@ Code snippet
 |**Search Bar**|Allows users to type in a poster number (e.g., 'B2') to instantly filter the list.|
 |**Poster List**|Shows the **Poster Number (bold)** and the **Time Pulled/Fulfilled**.|
 |**Sort Order**|Permanently sorted **alphabetically/numerically by Poster Number**.|
-|**Data Source**|Data is synced from the Back Office device via BLE when the fulfillment status changes.|
+|**Data Source**|Data is synced from the Back Office device via BLE when the fulfillment status changes. Posters released on the Back Office without a Front Desk request appear too: live when the status update carries the poster number, otherwise after the next reconnect. The list shows the poster as delivered; who received it (the badge) is only on the Back Office.|
 
 ### 4. Customize Letter Buttons Dialog
 

@@ -58,9 +58,11 @@ Poster Runner uses device-to-device Bluetooth Low Energy communication to:
 **Fulfilled Log**
 - Shared view of completed requests
 - Alphabetically sorted for easy reference
+- Each row shows who received the poster (badge text on one line, or the PULL message) and the order and title where known
+- Search by poster number, badge text, title or order ID
 - Synchronized with Front Desk records
 - Real-time BLE connection status indicator (color-coded icon)
-- Settings menu with "Clear All Fulfilled" and theme selection
+- Settings menu with "Clear All" (clears the delivered records and the needs-review list together) and theme selection
 - Theme modes: Light, Dark, System (follows device settings)
 - Persistent storage management with theme preference saved
 
@@ -507,6 +509,7 @@ app/lib/
 │   ├── sync_badge.dart                # Offline queue badge indicator (Complete)
 │   ├── review_count_badge.dart        # Needs-review count in the Back Office app bar
 │   ├── scan_outcome_snack_bar.dart    # Short SnackBar for each scan or PULL
+│   ├── delivered_log_row.dart         # Back Office Delivered log row: times, recipient, order and title
 │   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (Phase 6)
 ├── screens/
 │   ├── role_selection_screen.dart     # Role selection (Complete)

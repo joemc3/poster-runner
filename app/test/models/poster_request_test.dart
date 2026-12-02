@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 
@@ -7,6 +9,17 @@ import 'package:app/models/review_item.dart';
 import '../helpers/hive_test_helper.dart';
 
 const String badgeText = 'BEGIN:VCARD;FN:Ada Lovelace;EMAIL:ada@example.org;END:VCARD';
+
+/// A realistic multi-line vCard badge, as a scanner delivers it.
+const String vCardBadge = 'BEGIN:VCARD\n'
+    'VERSION:3.0\n'
+    'N:Lovelace;Ada;;;\n'
+    'FN:Ada Lovelace\n'
+    'ORG:Analytical Engine Society\n'
+    'TITLE:Research Fellow\n'
+    'EMAIL:ada@example.org\n'
+    'TEL;TYPE=CELL:+1 555 0100 2000\n'
+    'END:VCARD';
 
 PosterRequest fullRecord() {
   return PosterRequest(
@@ -47,8 +60,68 @@ void main() {
 
     test('toQueueStatusJson keeps exactly its keys', () {
       final Map<String, dynamic> json = fullRecord().toQueueStatusJson();
-      expect(json.keys.toSet(), <String>{'uniqueId', 'status', 'timestampPulled'});
+      expect(json.keys.toSet(), <String>{
+        'uniqueId',
+        'status',
+        'timestampPulled',
+        'posterNumber',
+        'timestampSent',
+      });
       expect(json.toString(), isNot(contains(badgeText)));
+    });
+
+    test('toQueueStatusJson carries the poster number and the time sent', () {
+      final Map<String, dynamic> json = fullRecord().toQueueStatusJson();
+      expect(json['posterNumber'], 'A457');
+      expect(json['timestampSent'], DateTime.utc(2026, 12, 2, 9).toIso8601String());
+      expect(json['timestampPulled'], DateTime.utc(2026, 12, 2, 9, 30).toIso8601String());
+      expect(json['status'], 'fulfilled');
+    });
+
+    test('toQueueStatusMediumJson keeps exactly four keys, no timestampSent', () {
+      final Map<String, dynamic> json = fullRecord().toQueueStatusMediumJson();
+      expect(json.keys.toSet(), <String>{'uniqueId', 'status', 'timestampPulled', 'posterNumber'});
+      expect(json['posterNumber'], 'A457');
+      expect(json['timestampPulled'], DateTime.utc(2026, 12, 2, 9, 30).toIso8601String());
+      expect(json.toString(), isNot(contains(badgeText)));
+    });
+
+    test('toQueueStatusShortJson keeps exactly the three keys of before', () {
+      final Map<String, dynamic> json = fullRecord().toQueueStatusShortJson();
+      expect(json.keys.toSet(), <String>{'uniqueId', 'status', 'timestampPulled'});
+    });
+
+    test('no BLE payload carries badge text, order ID, title, source or isSynced', () {
+      final PosterRequest record = fullRecord().copyWith(
+        releasedToBadge: vCardBadge,
+        orderId: '006RSNA26',
+        posterTitle: 'Graphene at scale',
+      );
+      final Map<String, Map<String, dynamic>> payloads = <String, Map<String, dynamic>>{
+        'toJson': record.toJson(),
+        'toRequestCharacteristicJson': record.toRequestCharacteristicJson(),
+        'toQueueStatusJson': record.toQueueStatusJson(),
+        'toQueueStatusMediumJson': record.toQueueStatusMediumJson(),
+        'toQueueStatusShortJson': record.toQueueStatusShortJson(),
+      };
+      for (final MapEntry<String, Map<String, dynamic>> entry in payloads.entries) {
+        final String encoded = jsonEncode(entry.value);
+        expect(encoded, isNot(contains('Lovelace')), reason: entry.key);
+        expect(encoded, isNot(contains('VCARD')), reason: entry.key);
+        expect(encoded, isNot(contains('ada@example.org')), reason: entry.key);
+        expect(encoded, isNot(contains('006RSNA26')), reason: entry.key);
+        expect(encoded, isNot(contains('Graphene at scale')), reason: entry.key);
+        for (final String key in <String>[
+          'releasedToBadge',
+          'orderId',
+          'posterTitle',
+          'source',
+          'isSynced',
+        ]) {
+          expect(entry.value.containsKey(key), isFalse, reason: '${entry.key} has $key');
+          expect(encoded, isNot(contains('"$key"')), reason: '${entry.key} has $key');
+        }
+      }
     });
   });
 

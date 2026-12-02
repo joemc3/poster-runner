@@ -221,7 +221,46 @@ class PosterRequest {
   /// Serializes for Queue Status Characteristic (B) transmission
   ///
   /// Back Office → Front Desk: Sends status update
+  ///
+  /// Carries `posterNumber` and `timestampSent` as well as the status, so the
+  /// Front Desk can record a release for a request it never sent. Badge text,
+  /// order ID, title, source and `isSynced` are never included. When this does
+  /// not fit the client's limit, the Back Office sends
+  /// [toQueueStatusMediumJson] or [toQueueStatusShortJson] instead.
   Map<String, dynamic> toQueueStatusJson() {
+    return {
+      'uniqueId': uniqueId,
+      'status': status.name,
+      'timestampPulled': timestampPulled?.toIso8601String(),
+      'posterNumber': posterNumber,
+      'timestampSent': timestampSent.toIso8601String(),
+    };
+  }
+
+  /// Middle form of the Queue Status Characteristic (B) payload
+  ///
+  /// The full form without `timestampSent`: `uniqueId`, `status`,
+  /// `timestampPulled` and `posterNumber`. The Back Office sends this when the
+  /// full payload does not fit the limit the connected client reported but
+  /// this one does (an Apple central at an MTU of 185, for example). It still
+  /// lets the Front Desk record a release it never sent, using
+  /// `timestampPulled` for the time sent. Local fields are never included.
+  Map<String, dynamic> toQueueStatusMediumJson() {
+    return {
+      'uniqueId': uniqueId,
+      'status': status.name,
+      'timestampPulled': timestampPulled?.toIso8601String(),
+      'posterNumber': posterNumber,
+    };
+  }
+
+  /// Short form of the Queue Status Characteristic (B) payload
+  ///
+  /// Only `uniqueId`, `status` and `timestampPulled`: what the payload carried
+  /// before Stage 3. The Back Office sends this when neither the full nor the
+  /// middle form ([toQueueStatusMediumJson]) fits the limit the connected
+  /// client reported.
+  Map<String, dynamic> toQueueStatusShortJson() {
     return {
       'uniqueId': uniqueId,
       'status': status.name,

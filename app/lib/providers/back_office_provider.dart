@@ -272,8 +272,11 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
   /// [orderId]/[posterTitle] when given, else the record's own). Saves it to the
   /// fulfilled_requests box first (write-immediately), removes the request from
   /// the active_queue box and the in-memory queue, sends the status update on
-  /// Characteristic B when a sync service is set (payload unchanged; no new
-  /// field goes over BLE), and notifies listeners.
+  /// Characteristic B when a sync service is set, and notifies listeners. The
+  /// status update is the full form (uniqueId, status, timestampPulled,
+  /// posterNumber, timestampSent), or a smaller form when the client's reported
+  /// limit is too small for it (see BleServerService.statusPayloadBytes). Badge
+  /// text, order ID and title are never sent over BLE.
   ///
   /// Returns the saved record, or null if it could not be saved.
   @override
@@ -436,19 +439,33 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
   /// SyncService during the three-step reconnection handshake.
   /// No manual intervention needed from this provider.
 
-  /// Clear all fulfilled requests from persistent storage
+  /// Clear all fulfilled requests and every review item from persistent storage
   ///
-  /// Used by Fulfilled Log screen's "Clear All" function
+  /// Used by the Delivered log's "Clear All". The review list goes too
+  /// (decision 6): a review item can point at an earlier release, which would
+  /// point at nothing once the fulfilled records are gone. On success
+  /// [reviewCount] is 0.
+  ///
+  /// The review list is cleared first, and the fulfilled records only if that
+  /// succeeded, so a failure never leaves review items pointing at records
+  /// that are gone. Stops and returns false at the first failure; listeners
+  /// are notified either way.
   Future<bool> clearAllFulfilledRequests() async {
+    bool ok = false;
     try {
-      await _persistenceService.clearAllFulfilledRequests();
-      _notifyQueueChanged();
-      notifyListeners();
-      return true;
+      await _persistenceService.clearAllReviewItems();
+      try {
+        await _persistenceService.clearAllFulfilledRequests();
+        ok = true;
+      } catch (e) {
+        debugPrint('Error clearing fulfilled requests: $e');
+      }
     } catch (e) {
-      debugPrint('Error clearing fulfilled requests: $e');
-      return false;
+      debugPrint('Error clearing review items; fulfilled requests left as they were: $e');
     }
+    _notifyQueueChanged();
+    notifyListeners();
+    return ok;
   }
 
   /// Notify BleServerService of queue changes

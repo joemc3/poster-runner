@@ -23,6 +23,7 @@ The Front Desk device needs to maintain its sent list and track which fulfillmen
 |**New Request Creation**|Immediately write the new `PosterRequest` object (with `status: SENT` and `isSynced: false`) to the local Hive box.|
 |**BLE Write Failure**|If the BLE write to the Back Office fails, the request remains in the box with `isSynced: false`. The app will attempt to re-sync this request once the connection is restored.|
 |**Status Update Received**|When the Back Office sends the `PULLED` status update via BLE, update the local `PosterRequest` object in the box by changing the `status` to `PULLED`, setting `timestampPulled`, and setting `isSynced: true`.|
+|**Status Update for a Request Never Sent**|A fulfilled status update for a `uniqueId` this Front Desk never sent (a poster released by scan on the Back Office) that carries a `posterNumber` is written to `delivered_audit` as a new record (`uniqueId`, `posterNumber`, `timestampSent`, `status`, `timestampPulled`, `isSynced: true`), keyed by `uniqueId`, before the screen is notified. Without a poster number, or with a status other than fulfilled, nothing is written. The Characteristic C read on reconnect writes by the same key, so a release that arrives both ways is one record.|
 |**Display Audit Log**|The **Delivered Audit** screen reads all objects from the box where `status` is `PULLED`.|
 
 ### 4. Back Office Persistence Logic

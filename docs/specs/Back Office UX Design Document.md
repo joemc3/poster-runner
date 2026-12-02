@@ -66,13 +66,15 @@ Code snippet
 
 ### 3. Tab 2: Delivered Audit (Audit Screen)
 
-This screen provides a secondary check and reference for all fulfilled requests, easily searchable by poster number.
+This screen provides a secondary check and reference for all fulfilled requests, searchable by poster number, badge text, title and order ID.
 
 #### **Screen Description**
 
 - A complete log of all posters marked as "Pulled" for the current session/day.
     
 - Includes a search bar and is sorted for quick numerical/alphabetical look-up.
+    
+- Each row shows who received the poster and, where known, the order and title.
     
 
 #### **ASCII Art Layout**
@@ -81,21 +83,28 @@ Code snippet
 
 ```
 +---------------------------------+
-| Back Office         [BLE] [⚙️]  |
+| Back Office       [BLE] [gear]  |
 |---------------------------------|
 |          (Header Bar)           |
 |                                 |
 | **FULFILLED LOG**               |
 | -------------------             |
 |                                 |
-| [ Search by Poster # ]          |
+| [ Search poster #, badge, title, order ] |
 |                                 |
 | --- Sorted A-Z ---              |
 |                                 |
 | **A102** | Sent: 09:30 AM  | Pulled: 10:15 AM |
+|   [badge] BADGE-ADA             |
+|---------------------------------|
 | **A105** | Sent: 09:40 AM  | Pulled: 09:42 AM |
+|   [badge] Released by PULL, no badge scan |
+|---------------------------------|
 | **B211** | Sent: 11:15 AM  | Pulled: 11:30 AM |
-| **C001** | Sent: 11:50 AM  | Pulled: 11:59 AM |
+|---------------------------------|
+| **T5B-SPCA-9** | Sent: 11:50 AM | Pulled: 11:50 AM |
+|   [badge] BEGIN:VCARD VERSION:3.0 FN:Ad... |
+|   [doc] Order 006RSNA26             |
 | (Scrollable List...)            |
 |                                 |
 |---------------------------------|
@@ -107,10 +116,11 @@ Code snippet
 
 |**Element**|**Detail**|
 |---|---|
-|**BLE Status Icon**|Shows real-time Bluetooth connection status in header: 🔵 Connected (green), 🔍 Scanning/Connecting (amber), ⚫ Disconnected (gray), ❌ Error (red). Tap for tooltip with status text.|
-|**Settings Menu (⚙️)**|Gear icon in header opens menu with: "Clear All Fulfilled" (removes all fulfilled log entries with confirmation dialog) and "Theme" (Light/Dark/System mode selection).|
-|**Search Bar**|Essential for filtering a large log of fulfilled items.|
-|**Poster List**|Shows **Poster Number (bold)**, **Time Sent**, and **Time Pulled** for a complete audit trail.|
+|**BLE Status Icon**|Shows real-time Bluetooth connection status in header: Connected (green), Scanning/Connecting (amber), Disconnected (gray), Error (red). Tap for tooltip with status text.|
+|**Settings Menu (gear icon)**|Gear icon in header opens menu with: "Clear All" (see below) and "Theme" (Light/Dark/System mode selection).|
+|**Search Bar**|Hint "Search poster #, badge, title, order". Matches the poster number, the badge text (as shown, on one line), the poster title and the order ID, case-insensitively, anywhere in the field. The fixed PULL text ("Released by PULL, no badge scan") is not a recipient and is not matched. The query is trimmed; an empty query shows every record.|
+|**Poster List**|Top line: **Poster Number (bold)**, **Time Sent**, and **Time Pulled** for a complete audit trail. Below it, each on one line cut with an ellipsis so a long or multi-line badge cannot break the row: **Recipient line** (badge icon): the badge text with line breaks and runs of whitespace collapsed to single spaces, or the fixed text "Released by PULL, no badge scan" for a PULL with no badge; no line for a record with no badge text (released before badges were recorded). **Order and title line** (document icon), only when either is known: "Order X - Title", order first so it survives when a long title is cut; "Order X" or the title alone when only one is known.|
+|**Clear All**|Offered while the delivered log or the review list has items; when both are empty it shows "Nothing to clear: no delivered records or review items". The confirmation dialog is titled "Clear delivered log and review list?" and names both, with counts (for example "This will permanently delete all 12 delivered record(s) and the 3 item(s) on the review list."), noting either one that is already empty. Confirming clears the delivered records and the review list together, and the needs-review count returns to zero. A review item can point at an earlier release, which would point at nothing once the delivered records are gone.|
 |**Sort Order**|Permanently sorted **alphabetically/numerically by Poster Number**.|
 |**Data Source**|Local storage of fulfilled items, synchronized status updates sent to the Front Desk.|
 
@@ -157,5 +167,5 @@ A runner carries a handheld HID barcode scanner paired to the Back Office device
 |---|---|
 |**Items**|Newest first. Each shows the kind, the poster number (when a poster), the scan text (shortened), the scan time, and for an already-released poster the earlier release time and badge.|
 |**Delete**|The trash button (56dp) removes one item.|
-|**Clear All**|Removes every item after a confirmation dialog.|
+|**Clear All**|Removes every item after a confirmation dialog. The Delivered log's Clear All also empties this list.|
 
