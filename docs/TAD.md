@@ -68,7 +68,8 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 2. **Queue Status Characteristic (B)** - `0000A002-...`
    - Back Office → Front Desk
    - Indicate (with acknowledgment)
-   - Payload: `{uniqueId, status, timestampPulled}`
+   - Payload: `{uniqueId, status, timestampPulled, posterNumber, timestampSent}`; badge text, order ID and title are never sent
+   - Short form `{uniqueId, status, timestampPulled}` when the full payload does not fit the limit the client reported (see the BLE GATT Architecture Design)
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk
@@ -122,7 +123,7 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 ### Front Desk: Receive Status Update
 1. BLE notification received → BleService
 2. Parse JSON payload → PosterRequest
-3. Update `delivered_audit` box
+3. Update `delivered_audit` box (keyed by `uniqueId`). A fulfilled update for a request this Front Desk never sent is saved as a new record when it carries a poster number, and dropped otherwise
 4. UI updates automatically via ValueListenableBuilder
 
 ## Offline-First Design

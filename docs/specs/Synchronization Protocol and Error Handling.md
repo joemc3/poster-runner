@@ -40,6 +40,16 @@ The Back Office pushes any "PULLED" status updates that occurred while the Front
 3. Upon receiving the successful acknowledgment from the Client, the Server updates the local request's **`isSynced` to `true`**.
     
 
+#### Status Updates on the Front Desk (live and in Step 2)
+
+Each status update on Characteristic B is handled the same way, whether it arrives live or during Step 2.
+
+- **A request the Front Desk sent:** the Front Desk copies its submitted request with the new `status` and `timestampPulled`, sets `isSynced: true`, and saves it to the Delivered Audit. This works with either form of the payload.
+- **A request the Front Desk never sent** (a poster released by scan on the Back Office, with no Front Desk request): if the update is fulfilled and carries a `posterNumber`, the Front Desk builds a new Delivered Audit record from the update (`uniqueId`, `posterNumber`, `timestampSent`, `status`, `timestampPulled`, `isSynced: true`, no local fields). When `timestampSent` is missing or unreadable, `timestampPulled` stands in for it. The record is saved before the screen is notified.
+- **Dropped:** an update for an unknown request with no poster number (an older Back Office, or the short form) or with a status other than fulfilled is dropped with a debug log line and no error.
+
+When the full payload does not fit the limit the Front Desk's connection reported, the Back Office sends the short form, which carries no poster number (see the BLE GATT Architecture Design). A release the Front Desk never sent is then not recorded live; it reaches the Front Desk through the Step 3 read on the next reconnect.
+
 #### Step 3: Full Queue Reconciliation (Client Pulls from Server)
 
 To ensure the Front Desk's Delivered Audit log is complete, the Client requests the full current state.
@@ -48,7 +58,7 @@ To ensure the Front Desk's Delivered Audit log is complete, the Client requests 
     
 2. The Back Office (Server) returns the compressed array of **all** `PosterRequest` objects for the session from its Hive box.
     
-3. The Front Desk uses this full dataset to reconcile its local Hive box, overwriting any conflicting or missing data, ensuring both devices now have the exact same list of completed posters.
+3. The Front Desk uses this full dataset to reconcile its local Hive box, overwriting any conflicting or missing data, ensuring both devices now have the exact same list of completed posters. Every fulfilled record in the read is saved to the Delivered Audit by `uniqueId`, including releases the Front Desk never sent. The live status update path saves by the same key, so a release that arrives both live and through this read (or twice live) leaves one record.
     
 4. Both devices display a success message (e.g., "**Sync Complete**") and return to the fully connected operational mode.
     

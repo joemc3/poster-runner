@@ -218,14 +218,15 @@ The entire application revolves around a single data structure: `PosterRequest` 
 - `posterTitle` (String?): Poster title from the poster barcode (local only)
 - `source` (RequestSource?): `frontDesk` or `scan` (local only)
 
-The last four (and `isSynced`) are never sent over BLE; the wire format is unchanged.
+The last four (and `isSynced`) are never sent over BLE, in any payload.
 
 **Review items:** `ReviewItem` (`lib/models/review_item.dart`) records a problem scan (`ReviewKind`: posterWithoutBadge, badgeTimedOut, alreadyReleased) in the `needs_review` box. Local only.
 
 **Serialization Capabilities:**
 - `toJson()` / `fromJson()`: Full object serialization for storage and transmission
 - `toRequestCharacteristicJson()`: Optimized for BLE Request Characteristic (A)
-- `toQueueStatusJson()`: Optimized for BLE Queue Status Characteristic (B)
+- `toQueueStatusJson()`: Optimized for BLE Queue Status Characteristic (B); includes `posterNumber` and `timestampSent`
+- `toQueueStatusShortJson()`: Short form of the Characteristic B payload (`uniqueId`, `status`, `timestampPulled`), sent when the full form does not fit the client's limit
 - `fromJsonSynced()`: Factory constructor with explicit sync state control
 
 **Hive Integration:**
@@ -260,7 +261,9 @@ The last four (and `isSynced`) are never sent over BLE; the wire format is uncha
 2. **Queue Status Characteristic (B)** - `0000A002-...`
    - Back Office → Front Desk
    - Indicate (with acknowledgment)
-   - Payload: `{uniqueId, status, timestampPulled}`
+   - Payload: `{uniqueId, status, timestampPulled, posterNumber, timestampSent}` (about 192 bytes for a realistic record). The poster number and time sent let the Front Desk record a release it never sent (a scan on the Back Office) in its delivered audit.
+   - Short form: `{uniqueId, status, timestampPulled}` (about 119 bytes), sent when the full payload does not fit the limit the client reported (`ble_peripheral` MTU callback minus 3). An indication cannot be split, and an Apple central picks its own MTU. A release the Front Desk never sent then reaches it through Characteristic C on the next reconnect.
+   - Badge text, order ID and title are never sent.
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk
@@ -308,7 +311,7 @@ The PosterRequest model uses field names that align with the Data Structure Spec
 - Manual serialization (no json_serializable or freezed) for maximum control over BLE payload format
 - DateTime objects serialized to ISO 8601 strings for standard compliance
 - `isSynced`, `releasedToBadge`, `orderId`, `posterTitle` and `source` intentionally excluded from JSON (local-only fields)
-- Specialized methods (`toRequestCharacteristicJson`, `toQueueStatusJson`) for BLE characteristics
+- Specialized methods (`toRequestCharacteristicJson`, `toQueueStatusJson`, `toQueueStatusShortJson`) for BLE characteristics
 
 **Hive Type Adapter Strategy:**
 - Annotations-based approach using hive_generator for compile-time safety
@@ -699,7 +702,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 **Data Layer (Models & Serialization):** ✅ FULLY IMPLEMENTED
 - `PosterRequest` model complete with its 6 core fields plus 4 local-only release fields
 - Full JSON serialization (toJson/fromJson) implemented
-- Specialized BLE serialization methods (toRequestCharacteristicJson, toQueueStatusJson)
+- Specialized BLE serialization methods (toRequestCharacteristicJson, toQueueStatusJson, toQueueStatusShortJson)
 - Hive type adapter annotations in place (requires code generation)
 - RequestStatus enum with extensions
 - Comprehensive mock data generator
@@ -756,8 +759,10 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/scanner/scan_keyboard_capture_test.dart` - Scanner timing with timed key events
 - `test/scanner/scan_release_controller_test.dart` - Every badge-then-poster transition, PULL, and the 60 s timeout (fake_async)
 - `test/screens/back_office/back_office_scanning_test.dart` - Back Office widget tests: PULL, waiting banner, review count, review list
+- `test/services/ble_server_service_test.dart` - Characteristic B status payload size and the short-form fallback
+- `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 
-**Test Coverage:** Low - models, Back Office provider, persistence and scanning; no BLE tests yet
+**Test Coverage:** Low - models, Back Office provider, persistence, scanning, Front Desk status updates and the status payload size; no tests against a BLE device yet
 
 ### Critical Test Scenarios (To Be Implemented)
 
