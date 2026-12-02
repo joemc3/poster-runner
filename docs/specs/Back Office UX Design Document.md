@@ -83,7 +83,7 @@ Code snippet
 
 ```
 +---------------------------------+
-| Back Office         [BLE] [⚙️]  |
+| Back Office       [BLE] [gear]  |
 |---------------------------------|
 |          (Header Bar)           |
 |                                 |
@@ -116,9 +116,9 @@ Code snippet
 
 |**Element**|**Detail**|
 |---|---|
-|**BLE Status Icon**|Shows real-time Bluetooth connection status in header: 🔵 Connected (green), 🔍 Scanning/Connecting (amber), ⚫ Disconnected (gray), ❌ Error (red). Tap for tooltip with status text.|
-|**Settings Menu (⚙️)**|Gear icon in header opens menu with: "Clear All" (see below) and "Theme" (Light/Dark/System mode selection).|
-|**Search Bar**|Hint "Search poster #, badge, title, order". Matches the poster number, the badge text (as shown, on one line), the poster title and the order ID, case-insensitively, anywhere in the field. The query is trimmed; an empty query shows every record.|
+|**BLE Status Icon**|Shows real-time Bluetooth connection status in header: Connected (green), Scanning/Connecting (amber), Disconnected (gray), Error (red). Tap for tooltip with status text.|
+|**Settings Menu (gear icon)**|Gear icon in header opens menu with: "Clear All" (see below) and "Theme" (Light/Dark/System mode selection).|
+|**Search Bar**|Hint "Search poster #, badge, title, order". Matches the poster number, the badge text (as shown, on one line), the poster title and the order ID, case-insensitively, anywhere in the field. The fixed PULL text ("Released by PULL, no badge scan") is not a recipient and is not matched. The query is trimmed; an empty query shows every record.|
 |**Poster List**|Top line: **Poster Number (bold)**, **Time Sent**, and **Time Pulled** for a complete audit trail. Below it, each on one line cut with an ellipsis so a long or multi-line badge cannot break the row: **Recipient line** (badge icon): the badge text with line breaks and runs of whitespace collapsed to single spaces, or the fixed text "Released by PULL, no badge scan" for a PULL with no badge; no line for a record with no badge text (released before badges were recorded). **Order and title line** (document icon), only when either is known: "Order X - Title", order first so it survives when a long title is cut; "Order X" or the title alone when only one is known.|
 |**Clear All**|Offered while the delivered log or the review list has items; when both are empty it shows "Nothing to clear: no delivered records or review items". The confirmation dialog is titled "Clear delivered log and review list?" and names both, with counts (for example "This will permanently delete all 12 delivered record(s) and the 3 item(s) on the review list."), noting either one that is already empty. Confirming clears the delivered records and the review list together, and the needs-review count returns to zero. A review item can point at an earlier release, which would point at nothing once the delivered records are gone.|
 |**Sort Order**|Permanently sorted **alphabetically/numerically by Poster Number**.|

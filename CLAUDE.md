@@ -226,7 +226,8 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
 - `toJson()` / `fromJson()`: Full object serialization for storage and transmission
 - `toRequestCharacteristicJson()`: Optimized for BLE Request Characteristic (A)
 - `toQueueStatusJson()`: Optimized for BLE Queue Status Characteristic (B); includes `posterNumber` and `timestampSent`
-- `toQueueStatusShortJson()`: Short form of the Characteristic B payload (`uniqueId`, `status`, `timestampPulled`), sent when the full form does not fit the client's limit
+- `toQueueStatusMediumJson()`: Middle form of the Characteristic B payload (the full form without `timestampSent`), sent when the full form does not fit the client's limit but this does
+- `toQueueStatusShortJson()`: Short form of the Characteristic B payload (`uniqueId`, `status`, `timestampPulled`), sent when neither the full nor the middle form fits
 - `fromJsonSynced()`: Factory constructor with explicit sync state control
 
 **Hive Integration:**
@@ -262,13 +263,16 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
    - Back Office → Front Desk
    - Indicate (with acknowledgment)
    - Payload: `{uniqueId, status, timestampPulled, posterNumber, timestampSent}` (about 192 bytes for a realistic record). The poster number and time sent let the Front Desk record a release it never sent (a scan on the Back Office) in its delivered audit.
-   - Short form: `{uniqueId, status, timestampPulled}` (about 119 bytes), sent when the full payload does not fit the limit the client reported (`ble_peripheral` MTU callback minus 3). An indication cannot be split, and an Apple central picks its own MTU. A release the Front Desk never sent then reaches it through Characteristic C on the next reconnect.
+   - Three forms, the largest that fits the limit the client reported is sent (`BleServerService.statusPayloadBytes`; no limit known means the full form). An indication cannot be split, and an Apple central picks its own MTU (185 gives a 182-byte limit).
+   - Middle form: `{uniqueId, status, timestampPulled, posterNumber}` (about 147 bytes). The Front Desk still records a release it never sent, with `timestampPulled` as the time sent.
+   - Short form: `{uniqueId, status, timestampPulled}` (about 119 bytes), when the middle form does not fit either. A release the Front Desk never sent then reaches it through Characteristic C on the next reconnect.
+   - The limit comes from the `ble_peripheral` MTU callback: minus 3 on Android (it reports the ATT MTU), as is on iOS and macOS (it reports `maximumUpdateValueLength`). It is cleared when the client disconnects or unsubscribes from B.
    - Badge text, order ID and title are never sent.
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk
-   - Read operation
-   - Payload: Full array of all requests
+   - Read operation; a long value is read in parts, and `_handleReadRequest` returns the part from the requested offset
+   - Payload: Full array of all requests. A list over 512 bytes (the ATT maximum attribute length) cannot be read whole; paging is not built
 
 ### Persistence Strategy
 
@@ -311,7 +315,7 @@ The PosterRequest model uses field names that align with the Data Structure Spec
 - Manual serialization (no json_serializable or freezed) for maximum control over BLE payload format
 - DateTime objects serialized to ISO 8601 strings for standard compliance
 - `isSynced`, `releasedToBadge`, `orderId`, `posterTitle` and `source` intentionally excluded from JSON (local-only fields)
-- Specialized methods (`toRequestCharacteristicJson`, `toQueueStatusJson`, `toQueueStatusShortJson`) for BLE characteristics
+- Specialized methods (`toRequestCharacteristicJson`, `toQueueStatusJson`, `toQueueStatusMediumJson`, `toQueueStatusShortJson`) for BLE characteristics
 
 **Hive Type Adapter Strategy:**
 - Annotations-based approach using hive_generator for compile-time safety
@@ -379,7 +383,7 @@ A runner releases a poster with two scans from an HID barcode scanner paired to 
 - `ScanReleaseController` holds the badge-then-poster state. A badge waits 60 seconds (`kBadgeTimeout`); a second badge replaces it. One poster scan releases every pending request with that poster number (when the scan carries an order number, a request with that order ID must also have that poster number; requests with a different order ID never match), each with its own record and the badge. A poster with no badge, a re-scan of a released poster, and a timed-out badge go to the needs-review list; so does a badge still waiting when Back Office closes.
 - PULL works with or without a badge. Without one, the record carries `kPullNoBadgeMessage` as its badge text. PULL also releases every other pending request with the same poster number. A PULL on a row that is no longer queued (a double tap, or a scan got there first) does nothing.
 - The Back Office app bar shows the needs-review count; tapping it opens `ReviewListScreen`.
-- The Delivered log (`FulfilledLogScreen`, rows from `DeliveredLogRow`) shows under each poster the recipient (badge text collapsed to one line with an ellipsis, or `kPullNoBadgeMessage`; no line when there is no badge text) and "Order X - Title" where known. Search (`fulfilledRecordMatches`) matches poster number, badge text, title and order ID, case-insensitively, query trimmed. Clear All also clears the review list (`clearAllFulfilledRequests`); its dialog names both with counts, and the review count returns to zero.
+- The Delivered log (`FulfilledLogScreen`, rows from `DeliveredLogRow`) shows under each poster the recipient (badge text collapsed to one line with an ellipsis, or `kPullNoBadgeMessage`; no line when there is no badge text) and "Order X - Title" where known. Search (`fulfilledRecordMatches`) matches poster number, badge text, title and order ID, case-insensitively, query trimmed; the fixed `kPullNoBadgeMessage` is not matched as badge text. Clear All also clears the review list (`clearAllFulfilledRequests`: the review list first, the fulfilled records only if that succeeded); its dialog names both with counts, and the review count returns to zero.
 
 ## BLE Communication (Phase 5 - COMPLETE)
 
@@ -704,7 +708,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 **Data Layer (Models & Serialization):** ✅ FULLY IMPLEMENTED
 - `PosterRequest` model complete with its 6 core fields plus 4 local-only release fields
 - Full JSON serialization (toJson/fromJson) implemented
-- Specialized BLE serialization methods (toRequestCharacteristicJson, toQueueStatusJson, toQueueStatusShortJson)
+- Specialized BLE serialization methods (toRequestCharacteristicJson, toQueueStatusJson, toQueueStatusMediumJson, toQueueStatusShortJson)
 - Hive type adapter annotations in place (requires code generation)
 - RequestStatus enum with extensions
 - Comprehensive mock data generator
@@ -764,7 +768,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text
 - `test/screens/back_office/fulfilled_log_search_test.dart` - Delivered log search fields and the Clear All confirmation text
 - `test/screens/back_office/delivered_log_screen_test.dart` - Delivered log widget tests: recipient lines, search by badge, Clear All emptying the log and the review count
-- `test/services/ble_server_service_test.dart` - Characteristic B status payload size and the short-form fallback
+- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform, and Characteristic C reads at an offset
 - `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 
 **Test Coverage:** Low - models, Back Office provider, persistence, scanning, Front Desk status updates and the status payload size; no tests against a BLE device yet

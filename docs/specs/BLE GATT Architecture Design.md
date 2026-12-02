@@ -32,18 +32,25 @@ We need three main characteristics for reliable, bidirectional data exchange.
 |---|---|---|
 |**UUID**|`0000A002-0000-1000-8000-00805F9B34FB`||
 |**Data Payload**|JSON/Byte array: `{uniqueId, status, timestampPulled, posterNumber, timestampSent}`, with `status` as the enum name (e.g. `fulfilled`)|`posterNumber` and `timestampSent` let the Front Desk record a release for a request it never sent (a poster released by scan on the Back Office). Badge text, order ID and poster title are never sent over Bluetooth.|
-|**Short Form**|JSON/Byte array: `{uniqueId, status, timestampPulled}` (the payload before the poster fields were added)|Sent instead of the full payload when the full payload does not fit the limit the connected client reported (see "Status update size" below).|
+|**Middle Form**|JSON/Byte array: `{uniqueId, status, timestampPulled, posterNumber}` (the full form without `timestampSent`)|Sent when the full payload does not fit the limit the connected client reported but this one does. The Front Desk can still record a release it never sent, using `timestampPulled` as the time sent (see "Status update size" below).|
+|**Short Form**|JSON/Byte array: `{uniqueId, status, timestampPulled}` (the payload before the poster fields were added)|Sent when neither the full nor the middle form fits the limit the connected client reported.|
 |**Permissions**|**Indicate** (Server pushes update to Client with acknowledgment)|The Back Office (Server) uses this to push fulfillment status updates to the Front Desk (Client). **Indication** is used to ensure the Front Desk acknowledges receipt of the fulfillment status.|
 
 ##### Status update size
 
-An indication cannot be split, so the whole payload must fit in one packet. A realistic status update (a 36-character `uniqueId`, a 10-character poster number such as `T5B-SPCA-9`, local ISO 8601 timestamps with microseconds) is 192 bytes in the full form and 119 bytes in the short form. The Front Desk requests a 512-byte MTU, which leaves 509 bytes of payload, so the full form fits. An Apple central picks its own MTU, however (`requestMtu` cannot raise it there); at an MTU of 185 the limit is 182 bytes, and the full form does not fit.
+An indication cannot be split, so the whole payload must fit in one packet. A realistic status update (a 36-character `uniqueId`, a 10-character poster number such as `T5B-SPCA-9`, local ISO 8601 timestamps with microseconds) is 192 bytes in the full form, 147 bytes in the middle form and 119 bytes in the short form. The Front Desk requests a 512-byte MTU, which leaves 509 bytes of payload, so the full form fits. An Apple central picks its own MTU, however (`requestMtu` cannot raise it there); at an MTU of 185 the limit is 182 bytes: the full form does not fit, and the middle form does.
 
-The Back Office therefore records the limit for the connected client from the `ble_peripheral` MTU callback (`setMtuChangeCallback`): the reported value minus 3 bytes of ATT overhead. Android reports the ATT MTU; Apple reports `maximumUpdateValueLength`, which is already a payload size, so subtracting 3 there is deliberately conservative. The limit is forgotten when the client disconnects.
+The Back Office therefore records the limit for the connected client from the `ble_peripheral` MTU callback (`setMtuChangeCallback`). What the plugin reports differs by platform:
+
+- **Android Back Office:** the ATT MTU. The limit is the reported value minus 3 bytes of ATT overhead (512 gives 509).
+- **Apple Back Office (iOS, macOS):** `maximumUpdateValueLength` of the subscribed central, which is already a payload size. It is used as is (182 at an MTU of 185).
+
+The limit is forgotten when the client disconnects and when it unsubscribes from Characteristic B. An Apple Back Office gets no connection callback from the plugin, so there the unsubscribe is what clears it; the plugin reports a fresh limit when a central subscribes.
 
 - No limit reported yet: the full payload is sent.
 - Full payload fits the limit: the full payload is sent.
-- Full payload is larger than the limit: the short form is sent, and the Back Office logs it. The Front Desk handles the short form for a request it sent exactly as before. A release it never sent is not recorded from the short form; it reaches the Front Desk through the Characteristic C read on the next reconnect.
+- Full payload is larger than the limit, middle form fits: the middle form is sent, and the Back Office logs it. The Front Desk handles it for a request it sent exactly as before, and records a release it never sent with `timestampPulled` standing in for the time sent.
+- Middle form is larger than the limit too: the short form is sent, and the Back Office logs it. The Front Desk handles the short form for a request it sent exactly as before. A release it never sent is not recorded from the short form; it reaches the Front Desk through the Characteristic C read on the next reconnect.
 
 #### C. Full Queue Sync Characteristic (Back Office $\longleftrightarrow$ Front Desk)
 
@@ -55,7 +62,9 @@ The Back Office therefore records the limit for the connected client from the `b
 
 Each record in the array carries `uniqueId`, `posterNumber`, `timestampSent`, `timestampPulled` and `status`. Local fields (badge text, order ID, title, source, sync flag) are excluded. The payload did not change with the status update change above.
 
-**Open item, to be checked on hardware:** the whole list is sent as one read, and `BleServerService._handleReadRequest` ignores the read `offset`, returning the whole list on every read. Whether `ble_peripheral` slices a long read itself is not known without a device. Once there are enough records to pass the MTU, confirm the Front Desk reads the whole list after a reconnect, or fix the offset handling. This is on the hardware test checklist in `docs/plans/scan-to-release.md`.
+**Long reads.** A value longer than the client's MTU allows is read in parts: the client sends Read Blob requests at a growing offset. `ble_peripheral` 2.4.0 does not slice the value itself (on Android it replies at `offset ?: 0` with the value we return; on Apple it sets `request.value` to our data), so `BleServerService._handleReadRequest` builds the whole list and returns the part from the requested `offset`, with the offset set (`BleServerService.readResultAtOffset`). An offset equal to the length returns an empty value; an offset past the end returns an error status and an empty value.
+
+**Open item:** a list over 512 bytes, the ATT maximum attribute length, cannot be read whole, whatever the offset handling; it needs paging, which is not built. Confirming that a short list (2 to 3 records) reads whole after a reconnect at the real MTU is on the hardware test checklist in `docs/plans/scan-to-release.md`.
 
 ### 4. Communication Flow Summary
 

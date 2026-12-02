@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
 
 import 'package:app/models/poster_request.dart';
 import 'package:app/models/review_item.dart';
@@ -219,6 +220,23 @@ void main() {
       expect(afterRestart.reviewCount, 0);
       expect(afterRestart.reviewItems, isEmpty);
       afterRestart.dispose();
+    });
+
+    test('a review list that cannot be cleared leaves the fulfilled records', () async {
+      final BackOfficeProvider provider = BackOfficeProvider(hive.persistenceService);
+      await provider.releaseUnqueued('T5B-SPCA-9', badge: 'BADGE-GRACE', orderId: '006RSNA26');
+      expect(provider.getFulfilledCount(), 1);
+
+      // A closed box makes the review-list clear throw.
+      await Hive.box<ReviewItem>('needs_review').close();
+
+      int notifications = 0;
+      provider.addListener(() => notifications++);
+      expect(await provider.clearAllFulfilledRequests(), isFalse);
+
+      expect(provider.getFulfilledCount(), 1);
+      expect(notifications, greaterThan(0));
+      provider.dispose();
     });
 
     test('clears the review list when there are no fulfilled records', () async {

@@ -102,10 +102,13 @@ void main() {
       );
       await hive.persistenceService.saveSubmittedRequest(submitted);
 
-      // The Back Office falls back to the short form at an MTU of 185.
+      // The Back Office falls back to the short form when the client's limit is
+      // too small for the middle form (here, exactly the short form's size).
+      final PosterRequest release = backOfficeRelease(shortFormId);
+      final int shortSize = utf8.encode(jsonEncode(release.toQueueStatusShortJson())).length;
       final List<int> bytes = BleServerService.statusPayloadBytes(
-        backOfficeRelease(shortFormId),
-        maxPayloadBytes: 182,
+        release,
+        maxPayloadBytes: shortSize,
       );
       final Map<String, dynamic> payload = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       expect(payload.keys.toSet(), <String>{'uniqueId', 'status', 'timestampPulled'});
@@ -161,6 +164,33 @@ void main() {
       expect(restored?.orderId, isNull);
       expect(restored?.posterTitle, isNull);
       expect(restored?.source, isNull);
+    });
+
+    test('the middle form (Apple at MTU 185) creates the delivered record', () async {
+      // What the Back Office sends at a limit of 182: no timestampSent.
+      final List<int> bytes = BleServerService.statusPayloadBytes(
+        backOfficeRelease(shortFormId),
+        maxPayloadBytes: 182,
+      );
+      final Map<String, dynamic> payload = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      expect(
+        payload.keys.toSet(),
+        <String>{'uniqueId', 'status', 'timestampPulled', 'posterNumber'},
+      );
+
+      await provider.handleStatusUpdate(payload);
+
+      final PosterRequest expected = PosterRequest(
+        uniqueId: shortFormId,
+        posterNumber: 'T5B-SPCA-9',
+        timestampSent: pulledAt,
+        timestampPulled: pulledAt,
+        status: RequestStatus.fulfilled,
+        isSynced: true,
+      );
+      expect(hive.persistenceService.getDeliveredAuditEntry(shortFormId), expected);
+      expect(provider.getDeliveredAudit(), <PosterRequest>[expected]);
+      expect(hive.persistenceService.getSubmittedRequest(shortFormId), isNull);
     });
 
     test('a missing or unreadable timestampSent falls back to timestampPulled', () async {

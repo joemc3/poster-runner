@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../models/poster_request.dart';
 import '../../providers/back_office_provider.dart';
 import '../../providers/theme_provider.dart';
+import '../../scanner/scan_release_controller.dart' show kPullNoBadgeMessage;
 import '../../theme/app_theme.dart';
 import '../../widgets/delivered_log_row.dart';
 import '../../widgets/search_bar_widget.dart';
@@ -12,14 +13,17 @@ import '../../widgets/search_bar_widget.dart';
 ///
 /// Case-insensitive substring match on the poster number, the badge text
 /// (shortened to one line, as the row shows it), the poster title and the order
-/// ID. Null fields never match. The query is trimmed; an empty query matches
-/// every record.
+/// ID. Null fields never match, and neither does the fixed PULL text
+/// ([kPullNoBadgeMessage]): it is not a recipient, and would otherwise match
+/// every PULL row for a short query. The query is trimmed; an empty query
+/// matches every record.
 bool fulfilledRecordMatches(PosterRequest record, String query) {
   final String needle = query.trim().toLowerCase();
   if (needle.isEmpty) return true;
+  final String? badge = record.releasedToBadge;
   final List<String?> fields = <String?>[
     record.posterNumber,
-    record.releasedToBadge == null ? null : toOneLine(record.releasedToBadge!),
+    badge == null || badge == kPullNoBadgeMessage ? null : toOneLine(badge),
     record.posterTitle,
     record.orderId,
   ];

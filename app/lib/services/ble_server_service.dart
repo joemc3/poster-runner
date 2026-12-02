@@ -41,39 +41,80 @@ class BleServerService {
   List<PosterRequest> _cachedQueue = [];
 
   // Largest Characteristic B payload the connected client can take, in bytes.
-  // Null until the plugin reports an MTU; forgotten when the client disconnects.
+  // Null until the plugin reports an MTU; forgotten when the client disconnects
+  // or unsubscribes from Characteristic B (an Apple Back Office gets no
+  // connection callback, so the unsubscribe is the reliable signal there).
   int? _maxPayloadBytes;
 
-  /// Bytes of ATT overhead taken off the reported MTU on every platform.
+  /// Bytes of ATT overhead in a notification or indication (opcode and handle).
   ///
-  /// Android reports the ATT MTU (payload is MTU - 3). Apple reports
-  /// `maximumUpdateValueLength`, already a payload size; subtracting 3 there
-  /// too is deliberately conservative.
+  /// Taken off only where the plugin reports the ATT MTU (Android). On Apple
+  /// the plugin reports `maximumUpdateValueLength`, already a payload size.
   static const int attOverheadBytes = 3;
 
   /// Largest Characteristic B payload the connected client can take, if known
   int? get maxPayloadBytes => _maxPayloadBytes;
 
-  /// Encode a Queue Status (B) update, falling back to the short form when needed
+  /// The payload limit for a value the plugin reported in its MTU callback
   ///
-  /// Returns the UTF-8 bytes of [PosterRequest.toQueueStatusJson]. When
-  /// [maxPayloadBytes] is given and the full payload is larger, returns the
-  /// short form ([PosterRequest.toQueueStatusShortJson]) instead, which the
-  /// Front Desk handles as before; a release it never sent then reaches it
-  /// through the Characteristic C read on the next reconnect. With no limit
-  /// known, the full payload is returned.
+  /// [reportsAttMtu] is true where the reported value is the ATT MTU (Android):
+  /// the payload is [reported] minus [attOverheadBytes]. Otherwise (Apple, where
+  /// it is `maximumUpdateValueLength`) [reported] is the payload limit as is.
+  static int payloadLimitFromReported(int reported, {required bool reportsAttMtu}) {
+    return reportsAttMtu ? reported - attOverheadBytes : reported;
+  }
+
+  /// Encode a Queue Status (B) update in the largest form that fits
+  ///
+  /// Returns the UTF-8 bytes of [PosterRequest.toQueueStatusJson] when
+  /// [maxPayloadBytes] is null or the full payload fits. Otherwise the middle
+  /// form ([PosterRequest.toQueueStatusMediumJson], no `timestampSent`) when it
+  /// fits, which still lets the Front Desk record a release it never sent.
+  /// Otherwise the short form ([PosterRequest.toQueueStatusShortJson]), which
+  /// the Front Desk handles as before; a release it never sent then reaches it
+  /// through the Characteristic C read on the next reconnect.
   static Uint8List statusPayloadBytes(PosterRequest request, {int? maxPayloadBytes}) {
-    final Uint8List full = Uint8List.fromList(utf8.encode(jsonEncode(request.toQueueStatusJson())));
+    final Uint8List full = _encode(request.toQueueStatusJson());
     if (maxPayloadBytes == null || full.length <= maxPayloadBytes) {
       return full;
     }
-    final Uint8List short =
-        Uint8List.fromList(utf8.encode(jsonEncode(request.toQueueStatusShortJson())));
+    final Uint8List medium = _encode(request.toQueueStatusMediumJson());
+    if (medium.length <= maxPayloadBytes) {
+      debugPrint(
+        '[BLE Server] Status update for ${request.uniqueId} is ${full.length} bytes, over the '
+        'client limit of $maxPayloadBytes; sending the middle form without timestampSent '
+        '(${medium.length} bytes)',
+      );
+      return medium;
+    }
+    final Uint8List short = _encode(request.toQueueStatusShortJson());
     debugPrint(
-      '[BLE Server] Status update for ${request.uniqueId} is ${full.length} bytes, over the '
-      'client limit of $maxPayloadBytes; sending the short form (${short.length} bytes)',
+      '[BLE Server] Status update for ${request.uniqueId} is ${full.length} bytes and the middle '
+      'form ${medium.length} bytes, both over the client limit of $maxPayloadBytes; sending the '
+      'short form (${short.length} bytes)',
     );
     return short;
+  }
+
+  static Uint8List _encode(Map<String, dynamic> json) =>
+      Uint8List.fromList(utf8.encode(jsonEncode(json)));
+
+  /// The part of a long Characteristic C value a read at [offset] returns
+  ///
+  /// A client reads a value longer than its MTU allows with Read Blob requests,
+  /// each at a growing offset, and ble_peripheral passes our value through as
+  /// is. So the reply is [data] from [offset] on, with the offset set. An offset
+  /// equal to the length gives an empty value (the end); an offset beyond it is
+  /// an error (non-zero status, empty value).
+  static ReadRequestResult readResultAtOffset(Uint8List data, int offset) {
+    if (offset < 0 || offset > data.length) {
+      return ReadRequestResult(value: Uint8List(0), offset: offset, status: 1); // Error
+    }
+    return ReadRequestResult(
+      value: data.sublist(offset), // a copy, not a view, for the platform channel
+      offset: offset,
+      status: 0, // Success
+    );
   }
 
   /// Is currently advertising
@@ -95,6 +136,7 @@ class BleServerService {
       BlePeripheral.setReadRequestCallback(_handleReadRequest);
       BlePeripheral.setWriteRequestCallback(_handleWriteRequest);
       BlePeripheral.setMtuChangeCallback(_handleMtuChange);
+      BlePeripheral.setCharacteristicSubscriptionChangeCallback(_handleSubscriptionChange);
 
       debugPrint('[BLE Server] Initialization complete');
     } catch (e) {
@@ -283,14 +325,37 @@ class BleServerService {
 
   /// Handle an MTU report for the connected client
   ///
-  /// [mtu] is the ATT MTU on Android and `maximumUpdateValueLength` on Apple;
-  /// the usable payload is taken as [mtu] minus [attOverheadBytes] on both.
+  /// [mtu] is the ATT MTU on Android and `maximumUpdateValueLength` (already a
+  /// payload size) on Apple; see [payloadLimitFromReported].
   void _handleMtuChange(String deviceId, int mtu) {
-    _maxPayloadBytes = mtu - attOverheadBytes;
+    final bool reportsAttMtu = defaultTargetPlatform == TargetPlatform.android;
+    _maxPayloadBytes = payloadLimitFromReported(mtu, reportsAttMtu: reportsAttMtu);
     debugPrint(
       '[BLE Server] MTU reported for $deviceId: $mtu '
-      '(status update limit: $_maxPayloadBytes bytes)',
+      '(${reportsAttMtu ? 'ATT MTU' : 'maximum update length'}; '
+      'status update limit: $_maxPayloadBytes bytes)',
     );
+  }
+
+  /// Handle a client subscribing to or unsubscribing from a characteristic
+  ///
+  /// An unsubscribe from Queue Status (B) clears the payload limit: the client
+  /// that reported it is no longer listening, and the next one reports its own.
+  void _handleSubscriptionChange(
+    String deviceId,
+    String characteristicId,
+    bool isSubscribed,
+    String? name,
+  ) {
+    debugPrint(
+      '[BLE Server] Subscription change from $deviceId: char=$characteristicId, '
+      'subscribed=$isSubscribed',
+    );
+    if (!isSubscribed &&
+        characteristicId.toLowerCase() == queueStatusCharacteristicUuid.toLowerCase()) {
+      _maxPayloadBytes = null;
+      debugPrint('[BLE Server] Client unsubscribed from Queue Status; status update limit cleared');
+    }
   }
 
   /// Handle read requests from Front Desk
@@ -308,12 +373,12 @@ class BleServerService {
         final jsonString = jsonEncode(_cachedQueue.map((r) => r.toJson()).toList());
         final data = Uint8List.fromList(utf8.encode(jsonString));
 
-        debugPrint('[BLE Server] Full queue sync read - returning ${_cachedQueue.length} items');
-
-        return ReadRequestResult(
-          value: data,
-          status: 0, // Success
+        debugPrint(
+          '[BLE Server] Full queue sync read - ${_cachedQueue.length} items, '
+          '${data.length} bytes, returning from offset $offset',
         );
+
+        return readResultAtOffset(data, offset);
       } catch (e) {
         debugPrint('[BLE Server] Failed to handle read request: $e');
         return ReadRequestResult(

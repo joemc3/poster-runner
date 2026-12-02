@@ -69,6 +69,9 @@ Re-read against commit `98aa5fd`. The line references in the stages below were c
 5. **What is dropped.** A status update for an unknown request with no poster number (an older Back Office), or with a status other than fulfilled, is dropped with a debug line and no error; `saveToDeliveredAudit` would throw on a status other than fulfilled.
 6. **The Front Desk audit screen follows the box.** `FrontDeskProvider` listens to the `delivered_audit` box (`front_desk_provider.dart:68`), so saving the record before `notifyListeners` is enough for "saved before shown".
 7. **Behaviour changes to existing tests.** `test/models/poster_request_test.dart` "toQueueStatusJson keeps exactly its keys" changes from three keys to five. No other existing test asserts what Stage 3 changes; `release_path_test.dart` calls `clearAllFulfilledRequests` but asserts only the active queue.
+8. **After review (2026-12-02).** Corrections 2 and 3 were wrong in part.
+   - Correction 2: the short form alone would have kept scan releases off an iPhone Front Desk. An Apple central at an MTU of 185 gives a limit of 182 bytes (179 after the extra 3 taken off), and the full form is 192, so every status update went out short, without the poster number, and a release the Front Desk never sent only arrived on the next reconnect. A middle form was added between the two: the full form without `timestampSent` (`toQueueStatusMediumJson`, 147 bytes for the realistic record), which the Front Desk already handles by using `timestampPulled` as the time sent. The Back Office sends the largest form that fits. Apple's limit is no longer reduced by 3: the plugin reports `maximumUpdateValueLength` there, already a payload size; 3 comes off only on Android, where it reports the ATT MTU. The limit is now also cleared when the client unsubscribes from Characteristic B, since an Apple Back Office gets no connection callback.
+   - Correction 3: the plugin source shows that `ble_peripheral` 2.4.0 does not slice long reads. On Android it replies at `offset ?: 0` with the value we return; on Darwin it sets `request.value` to our data. So every Read Blob returned the start of the list again. `_handleReadRequest` now returns the part from the requested offset, with the offset set (`BleServerService.readResultAtOffset`); an offset past the end is an error. A list over 512 bytes, the ATT maximum attribute length, still cannot be read whole and needs paging, which is not built.
 
 ## Stages
 
@@ -106,7 +109,7 @@ Without this stage, every scan after a Back Office restart becomes a "not in que
 
 Corrected 2026-12-02 against `7457295` (see "Corrections for Stage 3").
 
-**Built (2026-12-02, `deeeeea` and `5b999e5`).** The status update on Characteristic B carries `posterNumber` and `timestampSent`, with the short form sent when the full payload does not fit the client's reported limit. The Front Desk records a fulfilled release it never sent, saved before it is shown, keyed on `uniqueId` like the full-sync read. Each Delivered log row shows the recipient (badge text on one line with an ellipsis, or `kPullNoBadgeMessage`) and "Order X - Title" where known (`widgets/delivered_log_row.dart`). Search covers poster number, badge text, title and order ID. Clear All also clears the review list. The specs were updated to match. Two follow-ups are left open:
+**Built (2026-12-02, `deeeeea` and `5b999e5`).** The status update on Characteristic B carries `posterNumber` and `timestampSent`, with a smaller form sent when the full payload does not fit the client's reported limit (the middle form without `timestampSent`, else the short form; see correction 8). The Front Desk records a fulfilled release it never sent, saved before it is shown, keyed on `uniqueId` like the full-sync read. Each Delivered log row shows the recipient (badge text on one line with an ellipsis, or `kPullNoBadgeMessage`) and "Order X - Title" where known (`widgets/delivered_log_row.dart`). Search covers poster number, badge text, title and order ID. Clear All also clears the review list. The specs were updated to match. Two follow-ups are left open:
 
 - A vCard badge is shown as raw text on one line. Showing only the `FN` name would be a later choice.
 - The current barcode format (`OrderNumber_PosterNumber`) carries no title, so the title part of the order-and-title line stays empty until a format carries one.
@@ -114,7 +117,7 @@ Corrected 2026-12-02 against `7457295` (see "Corrections for Stage 3").
 - **Front Desk, released posters it never sent:**
   - Today `handleStatusUpdate` (`front_desk_provider.dart:174-208`) drops a status update for an unknown uniqueId (:185-188). The B payload has no `posterNumber` (`poster_request.dart:224-230`).
   - Add `posterNumber` and `timestampSent` to `toQueueStatusJson` (decision 7), which takes a realistic payload from 119 to about 192 bytes. Then create the delivered-audit record when the original request is missing, saved before the screen is notified. A known request behaves as before; an unknown one without a poster number is dropped without an error (decision 8).
-  - The Back Office sends the short form of today when the client's reported limit is too small for the full payload (Stage 3 correction 2).
+  - The Back Office sends the middle form (no `timestampSent`), or failing that the short form of today, when the client's reported limit is too small for the full payload (Stage 3 corrections 2 and 8).
   - The full-sync handshake (`sync_service.dart:342-372`) already saves unknown fulfilled items, keyed on uniqueId like the live path, so the two paths agree and a release arriving twice is one record.
   - Update the BLE GATT Architecture Design and the Data Structure Specification.
 - **Delivered log:**
@@ -143,8 +146,8 @@ Run these on a real device early. They are where the unknowns are.
 - [ ] Multi-line badges (vCard): newlines arrive as Enter; confirm the capture keeps them as one scan, and tune the Enter hold (maxInterKeyGap) on the real scanner.
 - [ ] Back Office app in the background: the scans are lost. Confirm, and tell staff.
 - [ ] Scanner settings to use: Enter suffix, and keyboard language matching the host.
-- [ ] Status update size (Stage 3): note the Front Desk log line "MTU negotiated" and the limit the Back Office records for the client; a scan-only release on the Back Office shows on the Front Desk's delivered audit without a reconnect. If the Back Office logs that it sent the short form, the release only reaches the Front Desk on the next reconnect.
-- [ ] Characteristic C long read: with enough delivered records to pass the MTU, the Front Desk reads the whole list after a reconnect (`_handleReadRequest` ignores `offset`; confirm `ble_peripheral` slices long reads, or fix it).
+- [ ] Status update size (Stage 3): note the Front Desk log line "MTU negotiated" and the limit the Back Office records for the client (the ATT MTU minus 3 on an Android Back Office, `maximumUpdateValueLength` as is on an Apple one); a scan-only release on the Back Office shows on the Front Desk's delivered audit without a reconnect, including with an iPhone Front Desk (the middle form, 147 bytes, fits the 182 of an MTU of 185). If the Back Office logs that it sent the short form, the release only reaches the Front Desk on the next reconnect.
+- [ ] Characteristic C long read: confirm a list of 2 to 3 records reads whole after a reconnect at the real MTU (`_handleReadRequest` now honours the read offset). A list over 512 bytes will not, until paging is built.
 
 ## Testing
 

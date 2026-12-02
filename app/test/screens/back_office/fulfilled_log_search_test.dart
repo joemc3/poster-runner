@@ -3,6 +3,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:app/models/poster_request.dart';
+import 'package:app/scanner/scan_release_controller.dart' show kPullNoBadgeMessage;
 import 'package:app/screens/back_office/fulfilled_log_screen.dart';
 
 PosterRequest record({
@@ -64,6 +65,18 @@ void main() {
       expect(fulfilledRecordMatches(bare, 'null'), isFalse);
       expect(fulfilledRecordMatches(bare, 'lovelace'), isFalse);
       expect(fulfilledRecordMatches(bare, 'A457'), isTrue);
+    });
+
+    test('the fixed PULL text is not a recipient and does not match', () {
+      final PosterRequest pulled = record(posterNumber: 'A457', badge: kPullNoBadgeMessage);
+      expect(fulfilledRecordMatches(pulled, 'B'), isFalse);
+      expect(fulfilledRecordMatches(pulled, 'pull'), isFalse);
+      expect(fulfilledRecordMatches(pulled, 'no badge'), isFalse);
+      expect(fulfilledRecordMatches(pulled, 'A457'), isTrue);
+
+      final PosterRequest badged = record(posterNumber: 'A457', badge: 'BADGE-BABBAGE');
+      expect(fulfilledRecordMatches(badged, 'B'), isTrue);
+      expect(fulfilledRecordMatches(badged, 'babbage'), isTrue);
     });
 
     test('an empty or blank query matches everything; the query is trimmed', () {

@@ -44,11 +44,11 @@ The Back Office pushes any "PULLED" status updates that occurred while the Front
 
 Each status update on Characteristic B is handled the same way, whether it arrives live or during Step 2.
 
-- **A request the Front Desk sent:** the Front Desk copies its submitted request with the new `status` and `timestampPulled`, sets `isSynced: true`, and saves it to the Delivered Audit. This works with either form of the payload.
+- **A request the Front Desk sent:** the Front Desk copies its submitted request with the new `status` and `timestampPulled`, sets `isSynced: true`, and saves it to the Delivered Audit. This works with any of the three forms of the payload.
 - **A request the Front Desk never sent** (a poster released by scan on the Back Office, with no Front Desk request): if the update is fulfilled and carries a `posterNumber`, the Front Desk builds a new Delivered Audit record from the update (`uniqueId`, `posterNumber`, `timestampSent`, `status`, `timestampPulled`, `isSynced: true`, no local fields). When `timestampSent` is missing or unreadable, `timestampPulled` stands in for it. The record is saved before the screen is notified.
 - **Dropped:** an update for an unknown request with no poster number (an older Back Office, or the short form) or with a status other than fulfilled is dropped with a debug log line and no error.
 
-When the full payload does not fit the limit the Front Desk's connection reported, the Back Office sends the short form, which carries no poster number (see the BLE GATT Architecture Design). A release the Front Desk never sent is then not recorded live; it reaches the Front Desk through the Step 3 read on the next reconnect.
+When the full payload does not fit the limit the Front Desk's connection reported, the Back Office sends the middle form, which drops only `timestampSent`; a release the Front Desk never sent is still recorded live, with `timestampPulled` as the time sent. Only when the middle form does not fit either does it send the short form, which carries no poster number (see the BLE GATT Architecture Design). A release the Front Desk never sent is then not recorded live; it reaches the Front Desk through the Step 3 read on the next reconnect.
 
 #### Step 3: Full Queue Reconciliation (Client Pulls from Server)
 

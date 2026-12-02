@@ -78,6 +78,14 @@ void main() {
       expect(json['status'], 'fulfilled');
     });
 
+    test('toQueueStatusMediumJson keeps exactly four keys, no timestampSent', () {
+      final Map<String, dynamic> json = fullRecord().toQueueStatusMediumJson();
+      expect(json.keys.toSet(), <String>{'uniqueId', 'status', 'timestampPulled', 'posterNumber'});
+      expect(json['posterNumber'], 'A457');
+      expect(json['timestampPulled'], DateTime.utc(2026, 12, 2, 9, 30).toIso8601String());
+      expect(json.toString(), isNot(contains(badgeText)));
+    });
+
     test('toQueueStatusShortJson keeps exactly the three keys of before', () {
       final Map<String, dynamic> json = fullRecord().toQueueStatusShortJson();
       expect(json.keys.toSet(), <String>{'uniqueId', 'status', 'timestampPulled'});
@@ -93,6 +101,7 @@ void main() {
         'toJson': record.toJson(),
         'toRequestCharacteristicJson': record.toRequestCharacteristicJson(),
         'toQueueStatusJson': record.toQueueStatusJson(),
+        'toQueueStatusMediumJson': record.toQueueStatusMediumJson(),
         'toQueueStatusShortJson': record.toQueueStatusShortJson(),
       };
       for (final MapEntry<String, Map<String, dynamic>> entry in payloads.entries) {
