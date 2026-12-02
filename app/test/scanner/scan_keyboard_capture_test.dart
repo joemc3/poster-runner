@@ -40,7 +40,8 @@ KeyDownEvent enterDown(Duration at, {bool numpad = false}) => KeyDownEvent(
 );
 
 const Duration fast = Duration(milliseconds: 10);
-const Duration human = Duration(milliseconds: 150);
+/// Slower than [kScanMaxInterKeyGap]: typing that must not count as a scan
+const Duration human = Duration(milliseconds: 400);
 
 /// Run [body] in fake time, then let the Enter hold run out so a held scan is emitted
 void inFakeTime(void Function(FakeAsync async) body) {
@@ -105,6 +106,25 @@ void main() {
       );
     });
     expect(scans, <String>['BEGIN:VCARD\nFN:Ada Lovelace\nEMAIL:ada@example.org\nEND:VCARD']);
+  });
+
+  test('an Eyoyo over Bluetooth, as measured on a Mac, is one scan', () {
+    // Key-down timestamps (microseconds) the Back Office received for one scan
+    // of 006RSNA26_A101 on 2026-12-02: gaps of 4 to 174 ms.
+    const List<(String, int)> recorded = <(String, int)>[
+      ('0', 27406554775), ('0', 27406657315), ('6', 27406695294), ('R', 27406802101),
+      ('S', 27406928683), ('N', 27406966568), ('A', 27407073492), ('2', 27407174052),
+      ('6', 27407177924), ('_', 27407283832), ('A', 27407457535), ('1', 27407494976),
+      ('0', 27407599013), ('1', 27407755471),
+    ];
+    inFakeTime((FakeAsync async) {
+      feed(<KeyEvent>[
+        for (final (String character, int micros) in recorded)
+          charDown(character, Duration(microseconds: micros)),
+        enterDown(const Duration(microseconds: 27407791898)),
+      ]);
+    });
+    expect(scans, <String>['006RSNA26_A101']);
   });
 
   test('two scans 5 s apart are two scans', () {

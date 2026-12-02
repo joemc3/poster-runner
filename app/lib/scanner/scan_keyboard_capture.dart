@@ -5,8 +5,14 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-/// Largest gap allowed between scanner keystrokes. Tune on the real scanner.
-const Duration kScanMaxInterKeyGap = Duration(milliseconds: 50);
+/// Largest gap allowed between scanner keystrokes.
+///
+/// 300 ms, measured on the real scanner: an Eyoyo paired over Bluetooth to a
+/// Mac sent `006RSNA26_A101` with gaps of about 100 to 125 ms and up to 174 ms
+/// (2026-12-02). The cost is that fast typing on the device's own keyboard,
+/// ended by Enter, can be taken for a scan; scans still count whatever has
+/// focus (scan-to-release plan, decision 7).
+const Duration kScanMaxInterKeyGap = Duration(milliseconds: 300);
 
 /// Fewest characters a scan can have
 const int kScanMinLength = 3;
