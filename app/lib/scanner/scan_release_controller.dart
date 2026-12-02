@@ -363,19 +363,26 @@ class ScanReleaseController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    final String? badge = _waitingBadge;
-    final DateTime? since = _badgeSince;
-    if (badge != null && since != null) {
-      // Keep the waiting badge: it goes to review as timed out
-      unawaited(
-        _recordTimeout(
-          badge,
-          since,
-        ).then((_) {}, onError: (Object e) => debugPrint('Error recording badge on dispose: $e')),
-      );
-    }
     _timeoutTimer?.cancel();
     _timeoutTimer = null;
+    // A badge still waiting goes to review as timed out. This runs through the
+    // same serial queue as scans, PULLs and timeouts, after any step already in
+    // flight or queued: if one of those released or timed out the badge, there
+    // is nothing left to record, so the badge is never both released and filed,
+    // nor filed twice.
+    unawaited(
+      _serial(() async {
+        final String? badge = _waitingBadge;
+        final DateTime? since = _badgeSince;
+        if (badge == null || since == null) {
+          return const ScanOutcome(ScanOutcomeKind.badgeTimedOut, 'No badge waiting');
+        }
+        _waitingBadge = null;
+        _badgeSince = null;
+        _state = ScanState.idle;
+        return _recordTimeout(badge, since);
+      }).then((_) {}, onError: (Object e) => debugPrint('Error recording badge on dispose: $e')),
+    );
     super.dispose();
   }
 }

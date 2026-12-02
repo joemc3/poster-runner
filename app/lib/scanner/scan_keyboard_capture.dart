@@ -19,15 +19,21 @@ const int kScanMinLength = 3;
 /// current character, so human typing never becomes a scan.
 ///
 /// A scanner also types each newline inside a payload (a vCard badge, say) as
-/// Enter. So Enter does not end a scan at once: the scan is held. A key within
-/// [maxInterKeyGap] of that Enter means the payload goes on, and a newline is
-/// kept in its place. A later key, or no key before the hold timer runs out
-/// ([maxInterKeyGap] after Enter), emits the held scan. Trailing newlines are
+/// Enter. So Enter does not end a scan at once: the scan is held. Whether the
+/// payload goes on is judged by event timestamps only: a key stamped within
+/// [maxInterKeyGap] of that Enter continues the scan, and a newline is kept in
+/// its place; a key stamped later emits the held scan first. The hold timer
+/// (wall clock) only emits a scan when no further key arrives at all, so it
+/// runs [kScanEnterHoldSlack] times the gap: a slow frame between the Enter
+/// and the next key must not split a multi-line badge. Trailing newlines are
 /// not part of the scan.
 ///
 /// [handleKeyEvent] observes and never consumes events (it always returns
 /// false), so a scan is recognised whatever has focus, and other widgets still
 /// get every key.
+/// How many inter-key gaps the hold timer waits after Enter before emitting
+const int kScanEnterHoldSlack = 3;
+
 class ScanKeyboardCapture {
   /// Called with the scanned text when a scan ends
   final void Function(String scan) onScan;
@@ -96,7 +102,7 @@ class ScanKeyboardCapture {
     _heldEnterAt = enterAt;
     _lastKeyAt = enterAt;
     _holdTimer?.cancel();
-    _holdTimer = Timer(maxInterKeyGap, _emitHeld);
+    _holdTimer = Timer(maxInterKeyGap * kScanEnterHoldSlack, _emitHeld);
   }
 
   /// With a scan held, a key at [at] either continues it (within the gap of

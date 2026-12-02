@@ -107,12 +107,21 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
   /// Restores the active queue from the active_queue Hive box, sorted by
   /// timestampSent (oldest first). New requests are added via BLE. A stored
   /// queue entry whose uniqueId is already in fulfilled storage (its release
-  /// saved but its queue removal failed) is dropped.
+  /// saved but its queue removal failed) is dropped, and deleted from the box
+  /// (best-effort), so it cannot come back after the fulfilled log is cleared.
   void _loadInitialQueue() {
-    _activeQueue = _persistenceService
-        .getAllQueuedRequests()
-        .where((PosterRequest r) => _persistenceService.getFulfilledRequest(r.uniqueId) == null)
-        .toList();
+    final List<PosterRequest> stored = _persistenceService.getAllQueuedRequests();
+    _activeQueue = <PosterRequest>[];
+    for (final PosterRequest r in stored) {
+      if (_persistenceService.getFulfilledRequest(r.uniqueId) == null) {
+        _activeQueue.add(r);
+      } else {
+        _persistenceService.removeQueuedRequest(r.uniqueId).catchError((Object e) {
+          debugPrint('Could not delete released request ${r.uniqueId} from the queue box: $e');
+          return false;
+        });
+      }
+    }
     _sortQueue();
     _isInitialized = true;
     _notifyQueueChanged();
@@ -214,8 +223,9 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
 
   /// Find the queued request a poster scan releases
   ///
-  /// Matches on [orderId] first when given, else on the normalized poster
-  /// number. Among several matches, the oldest by timestampSent wins.
+  /// Matches on [orderId] and the normalized poster number when an order ID is
+  /// given, else on the poster number alone. Among several matches, the oldest
+  /// by timestampSent comes first.
   /// Returns null when nothing in the queue matches.
   PosterRequest? findQueuedMatch(String posterNumber, {String? orderId}) {
     final List<PosterRequest> matches = findQueuedMatches(posterNumber, orderId: orderId);

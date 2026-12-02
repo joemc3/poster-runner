@@ -274,6 +274,16 @@ void main() {
 
     expect(provider.activeQueue.map((PosterRequest r) => r.uniqueId), <String>['still-queued']);
     expect(provider.findEarlierRelease('A457')?.releasedToBadge, 'BADGE-1');
+
+    // The stale entry is also deleted from the box, so clearing the fulfilled
+    // log cannot bring it back as pending.
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(hive.persistenceService.getQueuedRequest('half-done'), isNull);
+    await provider.clearAllFulfilledRequests();
+    provider.dispose();
+    await hive.restart();
+    provider = BackOfficeProvider(hive.persistenceService);
+    expect(provider.activeQueue.map((PosterRequest r) => r.uniqueId), <String>['still-queued']);
   });
 
   test('findEarlierRelease returns the latest release with its badge and time', () async {

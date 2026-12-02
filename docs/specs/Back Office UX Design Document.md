@@ -132,7 +132,7 @@ A runner carries a handheld HID barcode scanner paired to the Back Office device
 
 **Poster barcode format (for now):** `OrderNumber_PosterNumber`, split at the first underscore. Example from an RSNA label: `006RSNA26_T5B-SPCA-9` is order number `006RSNA26` and poster number `T5B-SPCA-9`. To be a poster, the scan must be a single line with no whitespace, both parts non-empty, and neither part containing `/`, `:` or `@` (so URLs, email addresses and vCards with underscores stay badges).
 
-**Scanner input:** scans are recognised from key events whatever has focus; keys are observed, never consumed, so scanner text can also land in a focused text field. A scan is at least 3 characters typed at most 50 ms apart and ended by Enter, so a person typing is not taken for a scan.
+**Scanner input:** scans are recognised from key events whatever has focus; keys are observed, never consumed, so scanner text can also land in a focused text field. A scan is at least 3 characters typed at most 50 ms apart and ended by Enter, so a person typing is not taken for a scan. A scanner types each newline inside a payload as Enter, so Enter is held briefly: fast keys right after it continue the same scan, and a multi-line badge (a vCard) is recorded whole.
 
 #### **Needs Review List**
 

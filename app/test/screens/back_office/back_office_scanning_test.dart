@@ -13,6 +13,7 @@ import 'package:app/models/review_item.dart';
 import 'package:app/providers/back_office_provider.dart';
 import 'package:app/providers/ble_connection_provider.dart';
 import 'package:app/providers/theme_provider.dart';
+import 'package:app/scanner/scan_keyboard_capture.dart';
 import 'package:app/scanner/scan_release_controller.dart';
 import 'package:app/screens/back_office/back_office_home.dart';
 
@@ -148,7 +149,11 @@ void main() {
     await pumpBackOffice(tester);
     expect(find.byKey(const Key('waiting-badge-banner')), findsNothing);
 
-    await tester.runAsync(() async => scanKeys('BADGE-ADA'));
+    await tester.runAsync(() async {
+      scanKeys('BADGE-ADA');
+      // Let the capture's Enter hold run out (real time).
+      await Future<void>.delayed(kScanMaxInterKeyGap * (kScanEnterHoldSlack + 1));
+    });
     await settleIo(tester);
 
     expect(find.byKey(const Key('waiting-badge-banner')), findsOneWidget);
@@ -170,7 +175,11 @@ void main() {
     final Finder badge = find.byKey(const Key('review-count-badge'));
     expect(find.descendant(of: badge, matching: find.text('1')), findsNothing);
 
-    await tester.runAsync(() async => scanKeys('006RSNA26_T5B-SPCA-9'));
+    await tester.runAsync(() async {
+      scanKeys('006RSNA26_T5B-SPCA-9');
+      // Let the capture's Enter hold run out (real time).
+      await Future<void>.delayed(kScanMaxInterKeyGap * (kScanEnterHoldSlack + 1));
+    });
     await settleIo(tester);
 
     expect(backOffice.reviewCount, 1);

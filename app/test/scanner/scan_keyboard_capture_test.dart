@@ -46,7 +46,7 @@ const Duration human = Duration(milliseconds: 150);
 void inFakeTime(void Function(FakeAsync async) body) {
   fakeAsync((FakeAsync async) {
     body(async);
-    async.elapse(kScanMaxInterKeyGap * 2);
+    async.elapse(kScanMaxInterKeyGap * (kScanEnterHoldSlack + 1));
   });
 }
 
@@ -85,7 +85,7 @@ void main() {
     fakeAsync((FakeAsync async) {
       feed(typed('006RSNA26_T5B-SPCA-9', fast));
       expect(scans, isEmpty);
-      async.elapse(kScanMaxInterKeyGap - const Duration(milliseconds: 1));
+      async.elapse(kScanMaxInterKeyGap * kScanEnterHoldSlack - const Duration(milliseconds: 1));
       expect(scans, isEmpty);
       async.elapse(const Duration(milliseconds: 2));
       expect(scans, <String>['006RSNA26_T5B-SPCA-9']);
@@ -123,7 +123,7 @@ void main() {
       feed(typed('BADGE-1', fast));
       feed(typed('BADGE-2', fast, start: const Duration(seconds: 30)));
       expect(scans, <String>['BADGE-1']);
-      async.elapse(kScanMaxInterKeyGap * 2);
+      async.elapse(kScanMaxInterKeyGap * (kScanEnterHoldSlack + 1));
       expect(scans, <String>['BADGE-1', 'BADGE-2']);
     });
   });
@@ -195,6 +195,20 @@ void main() {
       expect(capture.handleKeyEvent(charDown('a', Duration.zero)), isFalse);
       expect(capture.handleKeyEvent(charUp(Duration.zero)), isFalse);
       expect(capture.handleKeyEvent(enterDown(const Duration(milliseconds: 5))), isFalse);
+    });
+  });
+
+  test('a slow frame after Enter does not split a multi-line badge', () {
+    fakeAsync((FakeAsync async) {
+      final List<KeyEvent> first = typed('BEGIN:VCARD', fast);
+      feed(first);
+      // 60 ms of wall clock pass (a slow frame) before the next keys are handled,
+      // but their timestamps are 5 ms after the Enter.
+      async.elapse(const Duration(milliseconds: 60));
+      final Duration enterAt = first.last.timeStamp;
+      feed(typed('FN:Ada', fast, start: enterAt + const Duration(milliseconds: 5)));
+      async.elapse(kScanMaxInterKeyGap * kScanEnterHoldSlack * 2);
+      expect(scans, <String>['BEGIN:VCARD\nFN:Ada']);
     });
   });
 }

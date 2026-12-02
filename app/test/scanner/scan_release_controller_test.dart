@@ -417,6 +417,24 @@ void main() {
       });
     });
 
+    test('dispose while a poster scan is in flight does not also file the badge', () {
+      fakeAsync((FakeAsync async) {
+        final ScanReleaseController controller = ScanReleaseController(
+          target,
+          now: () => start.add(async.elapsed),
+        );
+        controller.onScan(badge1);
+        async.flushMicrotasks();
+        // The poster scan is queued, then Back Office closes before it runs.
+        controller.onScan(posterA);
+        controller.dispose();
+        async.flushMicrotasks();
+        async.elapse(const Duration(minutes: 2));
+        expect(target.fulfilled.single.releasedToBadge, badge1);
+        expect(target.reviews, isEmpty);
+      });
+    });
+
     test('dispose with no badge waiting records nothing', () {
       fakeAsync((FakeAsync async) {
         final ScanReleaseController controller = ScanReleaseController(target);
