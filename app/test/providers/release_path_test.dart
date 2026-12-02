@@ -192,6 +192,43 @@ void main() {
       expect(provider.findEarlierRelease('A457')?.releasedToBadge, 'BADGE-1');
     });
 
+    test('two posters on one order match only their own poster number', () async {
+      for (final String number in <String>['T5B-SPCA-9', 'T5B-SPCA-10']) {
+        await provider.addRequestToQueue(
+          PosterRequest(
+            uniqueId: 'queued-$number',
+            posterNumber: number,
+            timestampSent: DateTime.utc(2026, 12, 2, 9),
+            status: RequestStatus.sent,
+            isSynced: true,
+            orderId: '006RSNA26',
+            source: RequestSource.frontDesk,
+          ),
+        );
+      }
+
+      expect(
+        provider
+            .findQueuedMatches('T5B-SPCA-10', orderId: '006RSNA26')
+            .map((PosterRequest r) => r.uniqueId),
+        <String>['queued-T5B-SPCA-10'],
+      );
+
+      await provider.release(provider.findQueuedMatch('T5B-SPCA-9')!, badge: 'BADGE-1');
+
+      expect(provider.findEarlierRelease('T5B-SPCA-10', orderId: '006RSNA26'), isNull);
+      expect(
+        provider.findEarlierRelease('T5B-SPCA-9', orderId: '006RSNA26')?.releasedToBadge,
+        'BADGE-1',
+      );
+      expect(
+        provider
+            .findQueuedMatches('T5B-SPCA-10', orderId: '006RSNA26')
+            .map((PosterRequest r) => r.uniqueId),
+        <String>['queued-T5B-SPCA-10'],
+      );
+    });
+
     test('poster numbers are normalized', () async {
       await provider.handleIncomingRequest(
         requestMessage('id-1', 'A457', DateTime.utc(2026, 12, 2, 9)),
@@ -200,6 +237,43 @@ void main() {
       expect(provider.findQueuedMatch(' a457 ')?.uniqueId, 'id-1');
       expect(provider.findQueuedMatch('A458'), isNull);
     });
+  });
+
+  test('a queued entry already in fulfilled storage is not loaded into the queue', () async {
+    final PosterRequest queued = PosterRequest(
+      uniqueId: 'half-done',
+      posterNumber: 'A457',
+      timestampSent: DateTime.utc(2026, 12, 2, 9),
+      status: RequestStatus.sent,
+      isSynced: true,
+      source: RequestSource.frontDesk,
+    );
+    // A release whose fulfilled save landed but whose queue removal did not
+    await hive.persistenceService.saveQueuedRequest(queued);
+    await hive.persistenceService.saveFulfilledRequest(
+      queued.copyWith(
+        status: RequestStatus.fulfilled,
+        timestampPulled: DateTime.utc(2026, 12, 2, 9, 30),
+        releasedToBadge: 'BADGE-1',
+      ),
+    );
+    await hive.persistenceService.saveQueuedRequest(
+      PosterRequest(
+        uniqueId: 'still-queued',
+        posterNumber: 'B211',
+        timestampSent: DateTime.utc(2026, 12, 2, 10),
+        status: RequestStatus.sent,
+        isSynced: true,
+        source: RequestSource.frontDesk,
+      ),
+    );
+    provider.dispose();
+
+    await hive.restart();
+    provider = BackOfficeProvider(hive.persistenceService);
+
+    expect(provider.activeQueue.map((PosterRequest r) => r.uniqueId), <String>['still-queued']);
+    expect(provider.findEarlierRelease('A457')?.releasedToBadge, 'BADGE-1');
   });
 
   test('findEarlierRelease returns the latest release with its badge and time', () async {

@@ -1,6 +1,8 @@
 /// Turns hardware key events from an HID barcode scanner into scans
 library;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 /// Largest gap allowed between scanner keystrokes. Tune on the real scanner.
@@ -15,6 +17,13 @@ const int kScanMinLength = 3;
 /// Enter. Every gap between consecutive characters, and the gap before Enter,
 /// must be at most [maxInterKeyGap]; a slower gap restarts the buffer at the
 /// current character, so human typing never becomes a scan.
+///
+/// A scanner also types each newline inside a payload (a vCard badge, say) as
+/// Enter. So Enter does not end a scan at once: the scan is held. A key within
+/// [maxInterKeyGap] of that Enter means the payload goes on, and a newline is
+/// kept in its place. A later key, or no key before the hold timer runs out
+/// ([maxInterKeyGap] after Enter), emits the held scan. Trailing newlines are
+/// not part of the scan.
 ///
 /// [handleKeyEvent] observes and never consumes events (it always returns
 /// false), so a scan is recognised whatever has focus, and other widgets still
@@ -32,6 +41,10 @@ class ScanKeyboardCapture {
   final StringBuffer _buffer = StringBuffer();
   Duration? _lastKeyAt;
 
+  /// When the Enter that holds the current scan was pressed, or null
+  Duration? _heldEnterAt;
+  Timer? _holdTimer;
+
   ScanKeyboardCapture({
     required this.onScan,
     this.maxInterKeyGap = kScanMaxInterKeyGap,
@@ -44,9 +57,10 @@ class ScanKeyboardCapture {
       return false;
     }
     final LogicalKeyboardKey key = event.logicalKey;
-    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+    final bool isEnter = key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
+    if (isEnter) {
       if (event is KeyDownEvent) {
-        _finish(event.timeStamp);
+        _enter(event.timeStamp);
       }
       return false;
     }
@@ -54,6 +68,7 @@ class ScanKeyboardCapture {
     if (character == null || character.isEmpty || _isControl(character)) {
       return false;
     }
+    _continueOrEmitHeld(event.timeStamp);
     final Duration? last = _lastKeyAt;
     if (last != null && event.timeStamp - last > maxInterKeyGap) {
       _buffer.clear();
@@ -63,15 +78,63 @@ class ScanKeyboardCapture {
     return false;
   }
 
-  void _finish(Duration enterAt) {
+  /// Stop the hold timer and drop any held scan (nothing is emitted)
+  void dispose() {
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    _reset();
+  }
+
+  void _enter(Duration enterAt) {
+    _continueOrEmitHeld(enterAt);
     final Duration? last = _lastKeyAt;
-    final String text = _buffer.toString();
-    _buffer.clear();
-    _lastKeyAt = null;
-    if (last == null || enterAt - last > maxInterKeyGap || text.length < minLength) {
+    if (last == null || enterAt - last > maxInterKeyGap) {
+      _reset();
+      return;
+    }
+    // Hold the scan: more lines may follow
+    _heldEnterAt = enterAt;
+    _lastKeyAt = enterAt;
+    _holdTimer?.cancel();
+    _holdTimer = Timer(maxInterKeyGap, _emitHeld);
+  }
+
+  /// With a scan held, a key at [at] either continues it (within the gap of
+  /// the Enter, which becomes a newline) or ends it (the held scan is emitted
+  /// and the key starts new input)
+  void _continueOrEmitHeld(Duration at) {
+    final Duration? enterAt = _heldEnterAt;
+    if (enterAt == null) {
+      return;
+    }
+    if (at - enterAt <= maxInterKeyGap) {
+      _holdTimer?.cancel();
+      _holdTimer = null;
+      _heldEnterAt = null;
+      _buffer.write('\n');
+      return;
+    }
+    _emitHeld();
+  }
+
+  void _emitHeld() {
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    if (_heldEnterAt == null) {
+      return;
+    }
+    final String text = _buffer.toString().replaceFirst(RegExp(r'\n+$'), '');
+    _reset();
+    if (text.length < minLength) {
       return;
     }
     onScan(text);
+  }
+
+  void _reset() {
+    _buffer.clear();
+    _lastKeyAt = null;
+    _heldEnterAt = null;
   }
 
   static bool _isControl(String character) {

@@ -1,3 +1,4 @@
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -41,6 +42,30 @@ KeyDownEvent enterDown(Duration at, {bool numpad = false}) => KeyDownEvent(
 const Duration fast = Duration(milliseconds: 10);
 const Duration human = Duration(milliseconds: 150);
 
+/// Run [body] in fake time, then let the Enter hold run out so a held scan is emitted
+void inFakeTime(void Function(FakeAsync async) body) {
+  fakeAsync((FakeAsync async) {
+    body(async);
+    async.elapse(kScanMaxInterKeyGap * 2);
+  });
+}
+
+/// Key-down events for a multi-line payload: lines joined by Enter, every key
+/// [gap] apart, ending with Enter. Starts at [start].
+List<KeyEvent> typedLines(List<String> lines, Duration gap, {required Duration start}) {
+  final List<KeyEvent> events = <KeyEvent>[];
+  Duration at = start;
+  for (final String line in lines) {
+    for (int i = 0; i < line.length; i++) {
+      events.add(charDown(line[i], at));
+      at += gap;
+    }
+    events.add(enterDown(at));
+    at += gap;
+  }
+  return events;
+}
+
 void main() {
   late List<String> scans;
   late ScanKeyboardCapture capture;
@@ -56,67 +81,120 @@ void main() {
     }
   }
 
-  test('fast Enter-ended input is one scan', () {
-    feed(typed('006RSNA26_T5B-SPCA-9', fast));
-    expect(scans, <String>['006RSNA26_T5B-SPCA-9']);
+  test('fast Enter-ended input is one scan, emitted after the Enter hold', () {
+    fakeAsync((FakeAsync async) {
+      feed(typed('006RSNA26_T5B-SPCA-9', fast));
+      expect(scans, isEmpty);
+      async.elapse(kScanMaxInterKeyGap - const Duration(milliseconds: 1));
+      expect(scans, isEmpty);
+      async.elapse(const Duration(milliseconds: 2));
+      expect(scans, <String>['006RSNA26_T5B-SPCA-9']);
+      async.elapse(const Duration(seconds: 1));
+      expect(scans, hasLength(1));
+    });
+  });
+
+  test('a multi-line vCard typed fast is one scan with its newlines', () {
+    inFakeTime((FakeAsync async) {
+      feed(
+        typedLines(
+          <String>['BEGIN:VCARD', 'FN:Ada Lovelace', 'EMAIL:ada@example.org', 'END:VCARD'],
+          fast,
+          start: const Duration(seconds: 10),
+        ),
+      );
+    });
+    expect(scans, <String>['BEGIN:VCARD\nFN:Ada Lovelace\nEMAIL:ada@example.org\nEND:VCARD']);
+  });
+
+  test('two scans 5 s apart are two scans', () {
+    inFakeTime((FakeAsync async) {
+      feed(typed('BADGE-1', fast));
+      async.elapse(const Duration(seconds: 5));
+      feed(typed('006RSNA26_T5B-SPCA-9', fast, start: const Duration(seconds: 15)));
+    });
+    expect(scans, <String>['BADGE-1', '006RSNA26_T5B-SPCA-9']);
+  });
+
+  test('a key later than the gap after Enter emits the held scan first', () {
+    fakeAsync((FakeAsync async) {
+      // Event timestamps run ahead of the timer here: the late key arrives
+      // before the hold timer fires, and must still end the held scan.
+      feed(typed('BADGE-1', fast));
+      feed(typed('BADGE-2', fast, start: const Duration(seconds: 30)));
+      expect(scans, <String>['BADGE-1']);
+      async.elapse(kScanMaxInterKeyGap * 2);
+      expect(scans, <String>['BADGE-1', 'BADGE-2']);
+    });
+  });
+
+  test('dispose drops a held scan', () {
+    fakeAsync((FakeAsync async) {
+      feed(typed('BADGE-1', fast));
+      capture.dispose();
+      async.elapse(const Duration(seconds: 1));
+      expect(scans, isEmpty);
+    });
   });
 
   test('numpad Enter also ends a scan', () {
-    feed(typed('ABC123', fast)..removeLast());
-    feed(<KeyEvent>[enterDown(const Duration(seconds: 10, milliseconds: 60), numpad: true)]);
+    inFakeTime((FakeAsync async) {
+      feed(typed('ABC123', fast)..removeLast());
+      feed(<KeyEvent>[enterDown(const Duration(seconds: 10, milliseconds: 60), numpad: true)]);
+    });
     expect(scans, <String>['ABC123']);
   });
 
   test('human typing then Enter emits nothing', () {
-    feed(typed('A457', human));
+    inFakeTime((FakeAsync async) => feed(typed('A457', human)));
     expect(scans, isEmpty);
   });
 
   test('fast characters but a slow Enter emit nothing and clear the buffer', () {
-    feed(typed('A457', fast, enterGap: human));
+    inFakeTime((FakeAsync async) => feed(typed('A457', fast, enterGap: human)));
     expect(scans, isEmpty);
-    feed(typed('B9', fast, start: const Duration(seconds: 20)));
+    inFakeTime((FakeAsync async) => feed(typed('B9', fast, start: const Duration(seconds: 20))));
     expect(scans, isEmpty);
   });
 
   test('a slow start then a fast burst emits only the burst', () {
     final List<KeyEvent> slow = typed('xy', human)..removeLast();
     final Duration burstStart = (slow.last.timeStamp) + human;
-    feed(slow);
-    feed(typed('BADGE-77', fast, start: burstStart));
+    inFakeTime((FakeAsync async) {
+      feed(slow);
+      feed(typed('BADGE-77', fast, start: burstStart));
+    });
     expect(scans, <String>['BADGE-77']);
   });
 
   test('too short input is not a scan', () {
-    feed(typed('AB', fast));
+    inFakeTime((FakeAsync async) => feed(typed('AB', fast)));
     expect(scans, isEmpty);
   });
 
   test('keys without a character do not break the timing', () {
     const Duration t0 = Duration(seconds: 5);
-    feed(<KeyEvent>[
-      charDown('a', t0),
-      const KeyDownEvent(
-        physicalKey: PhysicalKeyboardKey.shiftLeft,
-        logicalKey: LogicalKeyboardKey.shiftLeft,
-        timeStamp: Duration(seconds: 5, milliseconds: 200),
-      ),
-      charDown('b', t0 + fast),
-      charDown('c', t0 + fast * 2),
-      enterDown(t0 + fast * 3),
-    ]);
+    inFakeTime(
+      (FakeAsync async) => feed(<KeyEvent>[
+        charDown('a', t0),
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.shiftLeft,
+          logicalKey: LogicalKeyboardKey.shiftLeft,
+          timeStamp: Duration(seconds: 5, milliseconds: 200),
+        ),
+        charDown('b', t0 + fast),
+        charDown('c', t0 + fast * 2),
+        enterDown(t0 + fast * 3),
+      ]),
+    );
     expect(scans, <String>['abc']);
   });
 
-  test('two scans in a row are two scans', () {
-    feed(typed('BADGE-1', fast));
-    feed(typed('006RSNA26_T5B-SPCA-9', fast, start: const Duration(seconds: 30)));
-    expect(scans, <String>['BADGE-1', '006RSNA26_T5B-SPCA-9']);
-  });
-
   test('handleKeyEvent always returns false', () {
-    expect(capture.handleKeyEvent(charDown('a', Duration.zero)), isFalse);
-    expect(capture.handleKeyEvent(charUp(Duration.zero)), isFalse);
-    expect(capture.handleKeyEvent(enterDown(const Duration(milliseconds: 5))), isFalse);
+    inFakeTime((FakeAsync async) {
+      expect(capture.handleKeyEvent(charDown('a', Duration.zero)), isFalse);
+      expect(capture.handleKeyEvent(charUp(Duration.zero)), isFalse);
+      expect(capture.handleKeyEvent(enterDown(const Duration(milliseconds: 5))), isFalse);
+    });
   });
 }

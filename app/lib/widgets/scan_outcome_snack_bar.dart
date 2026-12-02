@@ -22,6 +22,7 @@ void showScanOutcomeSnackBar(BuildContext context, ScanOutcome outcome) {
       foreground = colorScheme.onSuccess;
     case ScanOutcomeKind.badgeAccepted:
     case ScanOutcomeKind.badgeReplaced:
+    case ScanOutcomeKind.alreadyHandled:
       background = colorScheme.info;
       foreground = colorScheme.onInfo;
     case ScanOutcomeKind.reviewPosterWithoutBadge:

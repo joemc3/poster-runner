@@ -98,6 +98,7 @@ Without this stage, every scan after a Back Office restart becomes a "not in que
 - **Delivered log:**
   - Show the recipient (badge text, shortened) and the title.
   - Extend search (`fulfilled_log_screen.dart:41-56`) to badge text, title and order ID.
+- Interim (Stages 0-2): scan-only release records (source: scan) are in the Characteristic C list, so Front Desk adds them to its Delivered Audit after a reconnect, while it still ignores their live status updates on B. Stage 3 makes the live path match.
 - **Clear All** (`back_office_provider.dart:195-205`) wipes fulfilled records, which also wipes "already released" detection. Decide whether Clear All also clears the review list, and say so in the confirmation dialog.
 
 ### Later, not in this plan
@@ -117,6 +118,7 @@ Run these on a real device early. They are where the unknowns are.
 - [ ] iOS letter case: uppercase arriving as lowercase has been reported with HID scanners on iOS in Flutter.
 - [ ] Non-ASCII titles in the poster barcode (accents, Greek letters): do they come through HID intact? If not, match on order ID and treat the scanned title as display only.
 - [ ] Long badge payloads (a vCard of about 300 or more characters): do they arrive complete, and how fast?
+- [ ] Multi-line badges (vCard): newlines arrive as Enter; confirm the capture keeps them as one scan, and tune the Enter hold (maxInterKeyGap) on the real scanner.
 - [ ] Back Office app in the background: the scans are lost. Confirm, and tell staff.
 - [ ] Scanner settings to use: Enter suffix, and keyboard language matching the host.
 

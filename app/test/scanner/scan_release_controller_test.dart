@@ -38,6 +38,8 @@ void main() {
 
     tearDown(() async {
       controller.dispose();
+      // dispose records a waiting badge to review without awaiting; let it land
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       provider.dispose();
       await hive.dispose();
     });
@@ -226,6 +228,42 @@ void main() {
       expect(controller.state, ScanState.idle);
       expect(controller.waitingBadge, isNull);
     });
+    test('PULL twice on the same row releases once and keeps the badge', () async {
+      await provider.handleIncomingRequest(
+        requestMessage('id-1', 'B211', DateTime.utc(2026, 12, 2, 9)),
+      );
+      await controller.onScan(badge1);
+      final PosterRequest row = provider.activeQueue.single;
+
+      final Future<ScanOutcome> firstTap = controller.pullPressed(row);
+      final Future<ScanOutcome> secondTap = controller.pullPressed(row);
+      final ScanOutcome first = await firstTap;
+      final ScanOutcome second = await secondTap;
+
+      expect(first.kind, ScanOutcomeKind.released);
+      expect(second.kind, ScanOutcomeKind.alreadyHandled);
+      expect(second.isProblem, isFalse);
+      expect(provider.getFulfilledCount(), 1);
+      final PosterRequest? stored = hive.persistenceService.getFulfilledRequest('id-1');
+      expect(stored?.releasedToBadge, badge1);
+      expect(provider.reviewCount, 0);
+    });
+
+    test('a scan that beats a PULL tap leaves the stale PULL a no-op', () async {
+      await provider.handleIncomingRequest(
+        requestMessage('id-1', numberA, DateTime.utc(2026, 12, 2, 9)),
+      );
+      final PosterRequest row = provider.activeQueue.single;
+      await controller.onScan(badge1);
+      await controller.onScan(posterA);
+      await controller.onScan(badge2);
+
+      final ScanOutcome outcome = await controller.pullPressed(row);
+
+      expect(outcome.kind, ScanOutcomeKind.alreadyHandled);
+      expect(hive.persistenceService.getFulfilledRequest('id-1')?.releasedToBadge, badge1);
+      expect(controller.waitingBadge, badge2);
+    });
   });
 
   group('badge timeout (fake time)', () {
@@ -355,14 +393,33 @@ void main() {
       });
     });
 
-    test('dispose cancels the timeout', () {
+    test('dispose records a waiting badge to review once and cancels the timeout', () {
       fakeAsync((FakeAsync async) {
         final ScanReleaseController controller = ScanReleaseController(
           target,
           now: () => start.add(async.elapsed),
         );
+        final List<ScanOutcome> timeouts = <ScanOutcome>[];
+        controller.onTimeout = timeouts.add;
         controller.onScan(badge1);
+        async.elapse(const Duration(seconds: 10));
+        controller.dispose();
         async.flushMicrotasks();
+        final ReviewItem item = target.reviews.single;
+        expect(item.kind, ReviewKind.badgeTimedOut);
+        expect(item.scanText, badge1);
+        expect(item.scannedAt, start);
+        // No SnackBar callback after dispose
+        expect(timeouts, isEmpty);
+
+        async.elapse(const Duration(minutes: 2));
+        expect(target.reviews, hasLength(1));
+      });
+    });
+
+    test('dispose with no badge waiting records nothing', () {
+      fakeAsync((FakeAsync async) {
+        final ScanReleaseController controller = ScanReleaseController(target);
         controller.dispose();
         async.elapse(const Duration(minutes: 2));
         expect(target.reviews, isEmpty);

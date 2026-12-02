@@ -394,52 +394,52 @@ BLE services are initialized via `BleInitializer` when user selects their role:
 
 ```
 app/lib/
-├── main.dart                          # App entry point (✅ Hive initialization)
+├── main.dart                          # App entry point (Hive initialization)
 ├── models/
-│   ├── poster_request.dart            # PosterRequest data model (✅ Complete)
-│   ├── poster_request.g.dart          # Generated Hive adapters (✅ Complete)
+│   ├── poster_request.dart            # PosterRequest data model (Complete)
+│   ├── poster_request.g.dart          # Generated Hive adapters (Complete)
 │   ├── review_item.dart               # Needs-review item model (local only)
 │   ├── review_item.g.dart             # Generated Hive adapters
-│   └── mock_data.dart                 # Mock data generator (✅ Complete)
+│   └── mock_data.dart                 # Mock data generator (Complete)
 ├── theme/
-│   └── app_theme.dart                 # Theme configuration (✅ Complete)
+│   └── app_theme.dart                 # Theme configuration (Complete)
 ├── widgets/
-│   ├── status_badge.dart              # Status indicator widget (✅ Complete)
-│   ├── request_list_item.dart         # List item widget (✅ Complete)
-│   ├── search_bar_widget.dart         # Search input widget (✅ Complete)
-│   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (✅ Complete with customization)
-│   ├── sync_badge.dart                # Offline queue badge indicator (✅ Complete)
+│   ├── status_badge.dart              # Status indicator widget (Complete)
+│   ├── request_list_item.dart         # List item widget (Complete)
+│   ├── search_bar_widget.dart         # Search input widget (Complete)
+│   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (Complete with customization)
+│   ├── sync_badge.dart                # Offline queue badge indicator (Complete)
 │   ├── review_count_badge.dart        # Needs-review count in the Back Office app bar
 │   ├── scan_outcome_snack_bar.dart    # Short SnackBar for each scan or PULL
-│   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (✅ Complete)
+│   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (Complete)
 ├── providers/
-│   ├── theme_provider.dart            # Theme management (✅ Phase 3)
-│   ├── keypad_customization_provider.dart # A, B, C, D button customization (✅ Phase 6)
-│   ├── ble_connection_provider.dart   # BLE connection state (✅ Phase 4 - integrated with BLE)
-│   ├── front_desk_provider.dart       # Front Desk data & ops (✅ Phase 4 - BLE integrated)
-│   └── back_office_provider.dart      # Back Office data & ops (✅ Phase 4 - BLE integrated)
+│   ├── theme_provider.dart            # Theme management (Phase 3)
+│   ├── keypad_customization_provider.dart # A, B, C, D button customization (Phase 6)
+│   ├── ble_connection_provider.dart   # BLE connection state (Phase 4 - integrated with BLE)
+│   ├── front_desk_provider.dart       # Front Desk data & ops (Phase 4 - BLE integrated)
+│   └── back_office_provider.dart      # Back Office data & ops (Phase 4 - BLE integrated)
 ├── scanner/
 │   ├── poster_barcode_parser.dart     # Poster barcode vs badge (OrderNumber_PosterNumber)
 │   ├── scan_keyboard_capture.dart     # HID scanner key events to scans (timing guard)
 │   ├── scan_release_controller.dart   # Badge-then-poster state, 60 s badge timeout
 │   └── scan_release_target.dart       # Interface BackOfficeProvider implements
 ├── screens/
-│   ├── role_selection_screen.dart     # Role selection (✅ Complete)
+│   ├── role_selection_screen.dart     # Role selection (Complete)
 │   ├── front_desk/
-│   │   ├── front_desk_home.dart       # Navigation wrapper (✅ Complete)
-│   │   ├── request_entry_screen.dart  # Request entry (✅ Complete with BLE)
-│   │   └── delivered_audit_screen.dart # Audit log (✅ Complete with BLE)
+│   │   ├── front_desk_home.dart       # Navigation wrapper (Complete)
+│   │   ├── request_entry_screen.dart  # Request entry (Complete with BLE)
+│   │   └── delivered_audit_screen.dart # Audit log (Complete with BLE)
 │   └── back_office/
-│       ├── back_office_home.dart      # Navigation wrapper (✅ Complete)
-│       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (✅ Complete with BLE)
-│       ├── fulfilled_log_screen.dart  # Fulfilled log (✅ Complete with BLE)
+│       ├── back_office_home.dart      # Navigation wrapper (Complete)
+│       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (Complete with BLE)
+│       ├── fulfilled_log_screen.dart  # Fulfilled log (Complete with BLE)
 │       └── review_list_screen.dart    # Needs-review list (view, delete, clear all)
 └── services/
-    ├── persistence_service.dart       # Hive storage (✅ Complete)
-    ├── ble_service.dart               # BLE GATT Client - Front Desk (✅ Phase 4)
-    ├── ble_server_service.dart        # BLE GATT Server - Back Office (✅ Phase 4)
-    ├── sync_service.dart              # Sync orchestration (✅ Phase 4)
-    └── ble_initializer.dart           # Role-based BLE setup (✅ Phase 4)
+    ├── persistence_service.dart       # Hive storage (Complete)
+    ├── ble_service.dart               # BLE GATT Client - Front Desk (Phase 4)
+    ├── ble_server_service.dart        # BLE GATT Server - Back Office (Phase 4)
+    ├── sync_service.dart              # Sync orchestration (Phase 4)
+    └── ble_initializer.dart           # Role-based BLE setup (Phase 4)
 ```
 
 ## Available Claude Code Agents

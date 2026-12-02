@@ -479,52 +479,52 @@ flutter run -d chrome
 
 ```
 app/lib/
-├── main.dart                          # App entry point (✅ Hive + MultiProvider initialized)
+├── main.dart                          # App entry point (Hive + MultiProvider initialized)
 ├── models/
-│   ├── poster_request.dart            # PosterRequest data model (✅ Complete)
-│   ├── poster_request.g.dart          # Generated Hive adapters (✅ Complete)
+│   ├── poster_request.dart            # PosterRequest data model (Complete)
+│   ├── poster_request.g.dart          # Generated Hive adapters (Complete)
 │   ├── review_item.dart               # Needs-review item model (local only)
 │   ├── review_item.g.dart             # Generated Hive adapters
-│   └── mock_data.dart                 # Mock data generator (✅ Complete)
+│   └── mock_data.dart                 # Mock data generator (Complete)
 ├── providers/
-│   ├── theme_provider.dart            # Theme management (✅ Complete)
-│   ├── keypad_customization_provider.dart # A, B, C, D button customization (✅ Phase 6)
-│   ├── ble_connection_provider.dart   # BLE connection state (✅ Phase 4 - integrated)
-│   ├── front_desk_provider.dart       # Front Desk data & ops (✅ Phase 4 - BLE integrated)
-│   └── back_office_provider.dart      # Back Office data & ops (✅ Phase 4 - BLE integrated)
+│   ├── theme_provider.dart            # Theme management (Complete)
+│   ├── keypad_customization_provider.dart # A, B, C, D button customization (Phase 6)
+│   ├── ble_connection_provider.dart   # BLE connection state (Phase 4 - integrated)
+│   ├── front_desk_provider.dart       # Front Desk data & ops (Phase 4 - BLE integrated)
+│   └── back_office_provider.dart      # Back Office data & ops (Phase 4 - BLE integrated)
 ├── scanner/
 │   ├── poster_barcode_parser.dart     # Poster barcode vs badge (OrderNumber_PosterNumber)
 │   ├── scan_keyboard_capture.dart     # HID scanner key events to scans (timing guard)
 │   ├── scan_release_controller.dart   # Badge-then-poster state, 60 s badge timeout
 │   └── scan_release_target.dart       # Interface BackOfficeProvider implements
 ├── theme/
-│   └── app_theme.dart                 # Theme configuration (✅ Complete)
+│   └── app_theme.dart                 # Theme configuration (Complete)
 ├── widgets/
-│   ├── status_badge.dart              # Status indicator widget (✅ Complete)
-│   ├── request_list_item.dart         # List item widget (✅ Complete)
-│   ├── search_bar_widget.dart         # Search input widget (✅ Complete)
-│   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (✅ Complete with customization)
-│   ├── sync_badge.dart                # Offline queue badge indicator (✅ Complete)
+│   ├── status_badge.dart              # Status indicator widget (Complete)
+│   ├── request_list_item.dart         # List item widget (Complete)
+│   ├── search_bar_widget.dart         # Search input widget (Complete)
+│   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (Complete with customization)
+│   ├── sync_badge.dart                # Offline queue badge indicator (Complete)
 │   ├── review_count_badge.dart        # Needs-review count in the Back Office app bar
 │   ├── scan_outcome_snack_bar.dart    # Short SnackBar for each scan or PULL
-│   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (✅ Phase 6)
+│   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (Phase 6)
 ├── screens/
-│   ├── role_selection_screen.dart     # Role selection (✅ Complete)
+│   ├── role_selection_screen.dart     # Role selection (Complete)
 │   ├── front_desk/
-│   │   ├── front_desk_home.dart       # Navigation wrapper (✅ Complete)
-│   │   ├── request_entry_screen.dart  # Request entry (✅ Uses FrontDeskProvider)
-│   │   └── delivered_audit_screen.dart # Audit log (✅ Uses FrontDeskProvider)
+│   │   ├── front_desk_home.dart       # Navigation wrapper (Complete)
+│   │   ├── request_entry_screen.dart  # Request entry (Uses FrontDeskProvider)
+│   │   └── delivered_audit_screen.dart # Audit log (Uses FrontDeskProvider)
 │   └── back_office/
-│       ├── back_office_home.dart      # Navigation wrapper (✅ Complete)
-│       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (✅ Uses BackOfficeProvider)
-│       ├── fulfilled_log_screen.dart  # Fulfilled log (✅ Uses BackOfficeProvider)
+│       ├── back_office_home.dart      # Navigation wrapper (Complete)
+│       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (Uses BackOfficeProvider)
+│       ├── fulfilled_log_screen.dart  # Fulfilled log (Uses BackOfficeProvider)
 │       └── review_list_screen.dart    # Needs-review list (view, delete, clear all)
 └── services/
-    ├── persistence_service.dart       # Hive storage (✅ Complete - Both Front Desk & Back Office)
-    ├── ble_service.dart               # BLE GATT Client (✅ Phase 4 - Front Desk)
-    ├── ble_server_service.dart        # BLE GATT Server (✅ Phase 4 - Back Office)
-    ├── sync_service.dart              # Sync orchestration (✅ Phase 4 - 3-step handshake)
-    └── ble_initializer.dart           # BLE initialization (✅ Phase 4 - role-based setup)
+    ├── persistence_service.dart       # Hive storage (Complete - Both Front Desk & Back Office)
+    ├── ble_service.dart               # BLE GATT Client (Phase 4 - Front Desk)
+    ├── ble_server_service.dart        # BLE GATT Server (Phase 4 - Back Office)
+    ├── sync_service.dart              # Sync orchestration (Phase 4 - 3-step handshake)
+    └── ble_initializer.dart           # BLE initialization (Phase 4 - role-based setup)
 ```
 
 ## Development

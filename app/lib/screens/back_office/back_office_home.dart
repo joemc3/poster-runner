@@ -50,6 +50,7 @@ class _BackOfficeHomeState extends State<BackOfficeHome> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_capture.handleKeyEvent);
+    _capture.dispose();
     _scanController.dispose();
     super.dispose();
   }

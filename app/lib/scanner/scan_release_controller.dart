@@ -58,6 +58,9 @@ enum ScanOutcomeKind {
   /// A waiting badge timed out and went to review
   badgeTimedOut,
 
+  /// A PULL on a request that is no longer queued (already released); nothing changed
+  alreadyHandled,
+
   /// Saving failed; nothing changed
   error,
 }
@@ -225,10 +228,21 @@ class ScanReleaseController extends ChangeNotifier {
 
   Future<ScanOutcome> _handlePull(PosterRequest request) async {
     final DateTime now = _now();
+    final List<PosterRequest> queued = _target.findQueuedMatches(
+      request.posterNumber,
+      orderId: request.orderId,
+    );
+    if (!queued.any((PosterRequest r) => r.uniqueId == request.uniqueId)) {
+      // A double tap, or a scan that got there first: the row is stale.
+      return ScanOutcome(
+        ScanOutcomeKind.alreadyHandled,
+        '${request.posterNumber} was already released',
+        posterNumber: request.posterNumber,
+      );
+    }
     _expireIfStale(now);
     final String? badge = _waitingBadge;
-    final List<PosterRequest> others = _target
-        .findQueuedMatches(request.posterNumber, orderId: request.orderId)
+    final List<PosterRequest> others = queued
         .where((PosterRequest r) => r.uniqueId != request.uniqueId)
         .toList();
     return _releaseAll(
@@ -349,6 +363,17 @@ class ScanReleaseController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    final String? badge = _waitingBadge;
+    final DateTime? since = _badgeSince;
+    if (badge != null && since != null) {
+      // Keep the waiting badge: it goes to review as timed out
+      unawaited(
+        _recordTimeout(
+          badge,
+          since,
+        ).then((_) {}, onError: (Object e) => debugPrint('Error recording badge on dispose: $e')),
+      );
+    }
     _timeoutTimer?.cancel();
     _timeoutTimer = null;
     super.dispose();

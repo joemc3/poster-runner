@@ -58,6 +58,9 @@ void main() {
       logicalKey: LogicalKeyboardKey.enter,
       timeStamp: clock + const Duration(milliseconds: 2),
     ));
+    // The capture holds a scan briefly after Enter (a multi-line badge may go
+    // on); wait for real so the held scan is emitted.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate,
         const Duration(seconds: 10));

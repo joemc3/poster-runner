@@ -105,9 +105,14 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
   /// Load initial queue data
   ///
   /// Restores the active queue from the active_queue Hive box, sorted by
-  /// timestampSent (oldest first). New requests are added via BLE.
+  /// timestampSent (oldest first). New requests are added via BLE. A stored
+  /// queue entry whose uniqueId is already in fulfilled storage (its release
+  /// saved but its queue removal failed) is dropped.
   void _loadInitialQueue() {
-    _activeQueue = _persistenceService.getAllQueuedRequests();
+    _activeQueue = _persistenceService
+        .getAllQueuedRequests()
+        .where((PosterRequest r) => _persistenceService.getFulfilledRequest(r.uniqueId) == null)
+        .toList();
     _sortQueue();
     _isInitialized = true;
     _notifyQueueChanged();
@@ -171,7 +176,8 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
 
   /// Records among [records] that match a poster scan
   ///
-  /// When [orderId] is given, records with that order ID win; otherwise (or
+  /// When [orderId] is given, records with that order ID and the same normalized
+  /// poster number win (one order can hold several posters); otherwise (or
   /// when none has it) records match on the normalized poster number. In that
   /// fallback, a record that carries a different order ID of its own never
   /// matches: it is another order that happens to share the poster number.
@@ -183,8 +189,13 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
     final String? wantedOrder = orderId?.trim();
     final bool hasWantedOrder = wantedOrder != null && wantedOrder.isNotEmpty;
     if (hasWantedOrder) {
+      final String wantedNumber = normalizePosterNumber(posterNumber);
       final List<PosterRequest> byOrder = records
-          .where((PosterRequest r) => r.orderId?.trim() == wantedOrder)
+          .where(
+            (PosterRequest r) =>
+                r.orderId?.trim() == wantedOrder &&
+                normalizePosterNumber(r.posterNumber) == wantedNumber,
+          )
           .toList();
       if (byOrder.isNotEmpty) {
         return byOrder;
@@ -280,8 +291,14 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
       // Save to persistent storage first (write-immediately pattern)
       await _persistenceService.saveFulfilledRequest(fulfilledRequest);
 
-      // The fulfilled record is safe, so drop the request from the stored queue
-      await _persistenceService.removeQueuedRequest(record.uniqueId);
+      // The fulfilled record is safe, so drop the request from the stored queue.
+      // A failure here must not undo the release: the queue load drops any
+      // stored queue entry that is already fulfilled.
+      try {
+        await _persistenceService.removeQueuedRequest(record.uniqueId);
+      } catch (e) {
+        debugPrint('Error removing released request ${record.uniqueId} from the queue box: $e');
+      }
       _activeQueue.removeWhere((PosterRequest r) => r.uniqueId == record.uniqueId);
 
       // Transmit status update to Front Desk via BLE (if connected)

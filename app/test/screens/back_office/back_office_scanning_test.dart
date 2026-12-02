@@ -153,6 +153,14 @@ void main() {
 
     expect(find.byKey(const Key('waiting-badge-banner')), findsOneWidget);
     expect(find.textContaining('Badge scanned: BADGE-ADA - scan the poster'), findsOneWidget);
+
+    // Unmounting records the waiting badge to review (a Hive write), so it runs
+    // with the real event loop.
+    await tester.runAsync(() async {
+      await tester.pumpWidget(const SizedBox());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    expect(backOffice.reviewItems.single.kind, ReviewKind.badgeTimedOut);
   });
 
   testWidgets('a poster scanned without a badge shows in the review count', (
