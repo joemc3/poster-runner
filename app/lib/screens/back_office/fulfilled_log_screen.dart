@@ -1,26 +1,57 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+
 import '../../models/poster_request.dart';
-import '../../widgets/search_bar_widget.dart';
-import '../../theme/app_theme.dart';
 import '../../providers/back_office_provider.dart';
 import '../../providers/theme_provider.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/delivered_log_row.dart';
+import '../../widgets/search_bar_widget.dart';
 
-/// Back Office - Fulfilled Log Screen (Tab 2)
+/// Whether the fulfilled record [record] matches the Delivered log search [query].
 ///
-/// Purpose: Complete audit trail of all fulfilled requests
+/// Case-insensitive substring match on the poster number, the badge text
+/// (shortened to one line, as the row shows it), the poster title and the order
+/// ID. Null fields never match. The query is trimmed; an empty query matches
+/// every record.
+bool fulfilledRecordMatches(PosterRequest record, String query) {
+  final String needle = query.trim().toLowerCase();
+  if (needle.isEmpty) return true;
+  final List<String?> fields = <String?>[
+    record.posterNumber,
+    record.releasedToBadge == null ? null : toOneLine(record.releasedToBadge!),
+    record.posterTitle,
+    record.orderId,
+  ];
+  return fields.any((String? field) => field != null && field.toLowerCase().contains(needle));
+}
+
+/// The Clear All confirmation text, naming both the delivered records and the
+/// review list, with their counts.
+String clearAllConfirmationMessage(int recordCount, int reviewCount) {
+  final List<String> parts = <String>[
+    if (recordCount > 0) 'all $recordCount delivered record(s)',
+    if (reviewCount > 0) 'the $reviewCount item(s) on the review list',
+  ];
+  final StringBuffer message = StringBuffer('This will permanently delete ${parts.join(' and ')}.');
+  if (recordCount == 0) message.write(' The delivered log is already empty.');
+  if (reviewCount == 0) message.write(' The review list is already empty.');
+  message.write('\n\nThis action cannot be undone.');
+  return message.toString();
+}
+
+/// Back Office - Delivered Log Screen (Tab 2)
+///
+/// Purpose: Complete audit trail of all fulfilled (released) requests
 ///
 /// Key Features:
-/// - Searchable list of all fulfilled posters
+/// - Searchable list of all fulfilled posters: poster number, badge text,
+///   title and order ID ([fulfilledRecordMatches])
 /// - Sorted alphabetically/numerically by poster number
-/// - Shows poster number, sent time, and pulled time
-/// - Read-only view (no action buttons)
+/// - Each row ([DeliveredLogRow]) shows poster number, Sent and Pulled times,
+///   who received the poster and the order and title where known
+/// - Clear All wipes the delivered records and the review list together
 /// - Real-time updates from provider
-///
-/// Phase 3 Status: IMPLEMENTED - Uses BackOfficeProvider for state management
-/// Phase 4 TODO: Connect to BLE service for synced fulfillment data
-
 class FulfilledLogScreen extends StatefulWidget {
   const FulfilledLogScreen({super.key});
 
@@ -40,16 +71,9 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
 
   /// Filter and sort requests based on search query
   List<PosterRequest> _filterAndSortRequests(List<PosterRequest> allRequests) {
-    List<PosterRequest> filtered;
-
-    if (_searchQuery.isEmpty) {
-      filtered = List.from(allRequests);
-    } else {
-      filtered = allRequests
-          .where((request) =>
-              request.posterNumber.toUpperCase().contains(_searchQuery.toUpperCase()))
-          .toList();
-    }
+    final List<PosterRequest> filtered = allRequests
+        .where((PosterRequest request) => fulfilledRecordMatches(request, _searchQuery))
+        .toList();
 
     // Sort alphabetically/numerically by poster number
     filtered.sort((a, b) => a.posterNumber.compareTo(b.posterNumber));
@@ -62,15 +86,18 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
     });
   }
 
-  /// Show confirmation dialog before clearing all fulfilled requests
+  /// Show confirmation dialog before clearing the delivered log and review list
+  ///
+  /// Offered while either holds something; only when both are empty does it
+  /// say there is nothing to clear.
   void _showClearAllConfirmation(BackOfficeProvider provider) {
-    final count = provider.getFulfilledCount();
+    final int recordCount = provider.getFulfilledCount();
+    final int reviewCount = provider.reviewCount;
 
-    if (count == 0) {
-      // No requests to clear
+    if (recordCount == 0 && reviewCount == 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('No fulfilled requests to clear'),
+          content: Text('Nothing to clear: no delivered records or review items'),
           duration: Duration(seconds: 2),
         ),
       );
@@ -81,10 +108,8 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
       context: context,
       builder: (BuildContext context) {
         return AlertDialog(
-          title: const Text('Clear All Fulfilled Requests?'),
-          content: Text(
-            'This will permanently delete all $count fulfilled poster request(s) from the log.\n\nThis action cannot be undone.',
-          ),
+          title: const Text('Clear delivered log and review list?'),
+          content: Text(clearAllConfirmationMessage(recordCount, reviewCount)),
           actions: [
             TextButton(
               onPressed: () {
@@ -97,9 +122,7 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
                 Navigator.of(context).pop(); // Close dialog
                 await _clearAllFulfilledRequests(provider);
               },
-              style: TextButton.styleFrom(
-                foregroundColor: Theme.of(context).colorScheme.error,
-              ),
+              style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
               child: const Text('Clear All'),
             ),
           ],
@@ -118,7 +141,7 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
       // Show success message
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('All fulfilled requests cleared successfully'),
+          content: const Text('Delivered log and review list cleared'),
           backgroundColor: Theme.of(context).colorScheme.success,
           duration: const Duration(seconds: 2),
         ),
@@ -127,7 +150,7 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
       // Show error message
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('Error clearing requests'),
+          content: const Text('Error clearing the delivered log and review list'),
           backgroundColor: Theme.of(context).colorScheme.error,
           duration: const Duration(seconds: 3),
         ),
@@ -153,21 +176,9 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _buildThemeOption(
-                  themeProvider,
-                  ThemeMode.light,
-                  Icons.light_mode,
-                ),
-                _buildThemeOption(
-                  themeProvider,
-                  ThemeMode.dark,
-                  Icons.dark_mode,
-                ),
-                _buildThemeOption(
-                  themeProvider,
-                  ThemeMode.system,
-                  Icons.settings_suggest,
-                ),
+                _buildThemeOption(themeProvider, ThemeMode.light, Icons.light_mode),
+                _buildThemeOption(themeProvider, ThemeMode.dark, Icons.dark_mode),
+                _buildThemeOption(themeProvider, ThemeMode.system, Icons.settings_suggest),
               ],
             ),
           ),
@@ -187,22 +198,12 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
   /// Build individual theme option radio button
   ///
   /// Selection is handled by the enclosing [RadioGroup] in the theme dialog.
-  Widget _buildThemeOption(
-    ThemeProvider themeProvider,
-    ThemeMode mode,
-    IconData icon,
-  ) {
+  Widget _buildThemeOption(ThemeProvider themeProvider, ThemeMode mode, IconData icon) {
     final isSelected = themeProvider.isThemeModeActive(mode);
     final displayName = themeProvider.getThemeDisplayName(mode);
 
     return RadioListTile<ThemeMode>(
-      title: Row(
-        children: [
-          Icon(icon, size: 20),
-          const SizedBox(width: 8),
-          Text(displayName),
-        ],
-      ),
+      title: Row(children: [Icon(icon, size: 20), const SizedBox(width: 8), Text(displayName)]),
       value: mode,
       selected: isSelected,
     );
@@ -226,10 +227,7 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
           appBar: AppBar(
             backgroundColor: colorScheme.surface,
             elevation: 0,
-            title: Text(
-              'FULFILLED LOG',
-              style: textTheme.headlineSmall,
-            ),
+            title: Text('FULFILLED LOG', style: textTheme.headlineSmall),
             actions: [
               PopupMenuButton<String>(
                 icon: const Icon(Icons.settings),
@@ -247,18 +245,14 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
                       children: [
                         Icon(Icons.delete_sweep, size: 20),
                         SizedBox(width: 8),
-                        Text('Clear All Fulfilled'),
+                        Text('Clear All'),
                       ],
                     ),
                   ),
                   const PopupMenuItem<String>(
                     value: 'theme',
                     child: Row(
-                      children: [
-                        Icon(Icons.palette, size: 20),
-                        SizedBox(width: 8),
-                        Text('Theme'),
-                      ],
+                      children: [Icon(Icons.palette, size: 20), SizedBox(width: 8), Text('Theme')],
                     ),
                   ),
                 ],
@@ -271,7 +265,7 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
               children: [
                 // Search bar
                 SearchBarWidget(
-                  hintText: 'Search by Poster #',
+                  hintText: 'Search poster #, badge, title, order',
                   controller: _searchController,
                   onChanged: _onSearchChanged,
                 ),
@@ -281,9 +275,7 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
                   child: Text(
                     '--- Sorted A-Z ---',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.neutral,
-                    ),
+                    style: textTheme.bodySmall?.copyWith(color: colorScheme.neutral),
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -295,8 +287,7 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
                       : ListView.builder(
                           itemCount: filteredRequests.length,
                           itemBuilder: (context, index) {
-                            return _buildListItem(
-                                filteredRequests[index], textTheme, colorScheme);
+                            return DeliveredLogRow(request: filteredRequests[index]);
                           },
                         ),
                 ),
@@ -308,87 +299,6 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
     );
   }
 
-  /// Build individual list item
-  Widget _buildListItem(PosterRequest request, TextTheme textTheme, ColorScheme colorScheme) {
-    final timeFormat = DateFormat('h:mm a');
-    final sentTime = timeFormat.format(request.timestampSent);
-    final pulledTime = request.timestampPulled != null
-        ? timeFormat.format(request.timestampPulled!)
-        : 'N/A';
-
-    return Container(
-      decoration: BoxDecoration(
-        color: colorScheme.fulfilledTint,
-        border: Border(
-          bottom: BorderSide(
-            color: colorScheme.divider,
-            width: 1,
-          ),
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 16.0),
-        child: Row(
-          children: [
-            // Poster number (bold, large)
-            Expanded(
-              flex: 2,
-              child: Text(
-                request.posterNumber,
-                style: textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            // Sent time
-            Expanded(
-              flex: 2,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Sent:',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurface, // True Black (light) / Pure White (dark) for proper contrast on tinted background
-                    ),
-                  ),
-                  Text(
-                    sentTime,
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: colorScheme.onSurface, // True Black (light) / Pure White (dark) for proper contrast on tinted background
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // Pulled time
-            Expanded(
-              flex: 2,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Pulled:',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurface, // True Black (light) / Pure White (dark) for proper contrast on tinted background
-                    ),
-                  ),
-                  Text(
-                    pulledTime,
-                    style: textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w500,
-                      color: colorScheme.onSurface, // True Black (light) / Pure White (dark) for proper contrast on tinted background
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   /// Build empty state when no results
   Widget _buildEmptyState(TextTheme textTheme, ColorScheme colorScheme) {
     return Center(
@@ -397,19 +307,13 @@ class _FulfilledLogScreenState extends State<FulfilledLogScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(
-              Icons.search_off,
-              size: 64,
-              color: colorScheme.neutral.withValues(alpha: 0.5),
-            ),
+            Icon(Icons.search_off, size: 64, color: colorScheme.neutral.withValues(alpha: 0.5)),
             const SizedBox(height: 16),
             Text(
               _searchQuery.isEmpty
                   ? 'No fulfilled posters yet'
                   : 'No results found for "$_searchQuery"',
-              style: textTheme.titleMedium?.copyWith(
-                color: colorScheme.neutral,
-              ),
+              style: textTheme.titleMedium?.copyWith(color: colorScheme.neutral),
               textAlign: TextAlign.center,
             ),
           ],

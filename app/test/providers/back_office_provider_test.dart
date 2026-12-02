@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:app/models/poster_request.dart';
+import 'package:app/models/review_item.dart';
 import 'package:app/providers/back_office_provider.dart';
 
 import '../helpers/hive_test_helper.dart';
@@ -168,6 +169,71 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(notifications, greaterThan(0));
+      provider.dispose();
+    });
+  });
+
+  group('BackOfficeProvider Clear All', () {
+    test('clears the fulfilled records and the review list, also after a restart', () async {
+      final BackOfficeProvider provider = BackOfficeProvider(hive.persistenceService);
+      await provider.handleIncomingRequest(
+        requestMessage('id-1', 'A457', DateTime.utc(2026, 12, 2, 9)),
+      );
+      await provider.fulfillRequest(provider.activeQueue.single, badge: 'BADGE-ADA');
+      await provider.releaseUnqueued('T5B-SPCA-9', badge: 'BADGE-GRACE', orderId: '006RSNA26');
+      await provider.addReviewItem(
+        ReviewItem(
+          id: 'r-1',
+          kind: ReviewKind.alreadyReleased,
+          scanText: '006RSNA26_T5B-SPCA-9',
+          scannedAt: DateTime.utc(2026, 12, 2, 10),
+          posterNumber: 'T5B-SPCA-9',
+        ),
+      );
+      await provider.addReviewItem(
+        ReviewItem(
+          id: 'r-2',
+          kind: ReviewKind.badgeTimedOut,
+          scanText: 'BADGE-HOPPER',
+          scannedAt: DateTime.utc(2026, 12, 2, 10, 5),
+        ),
+      );
+      expect(provider.getFulfilledCount(), 2);
+      expect(provider.reviewCount, 2);
+
+      int notifications = 0;
+      provider.addListener(() => notifications++);
+      final bool ok = await provider.clearAllFulfilledRequests();
+
+      expect(ok, isTrue);
+      expect(notifications, greaterThan(0));
+      expect(provider.getFulfilledCount(), 0);
+      expect(provider.getFulfilledRequests(), isEmpty);
+      expect(provider.reviewCount, 0);
+      expect(provider.reviewItems, isEmpty);
+      provider.dispose();
+
+      await hive.restart();
+      final BackOfficeProvider afterRestart = BackOfficeProvider(hive.persistenceService);
+      expect(afterRestart.getFulfilledCount(), 0);
+      expect(afterRestart.reviewCount, 0);
+      expect(afterRestart.reviewItems, isEmpty);
+      afterRestart.dispose();
+    });
+
+    test('clears the review list when there are no fulfilled records', () async {
+      final BackOfficeProvider provider = BackOfficeProvider(hive.persistenceService);
+      await provider.addReviewItem(
+        ReviewItem(
+          id: 'r-1',
+          kind: ReviewKind.posterWithoutBadge,
+          scanText: '006RSNA26_T5B-SPCA-9',
+          scannedAt: DateTime.utc(2026, 12, 2, 10),
+        ),
+      );
+
+      expect(await provider.clearAllFulfilledRequests(), isTrue);
+      expect(provider.reviewCount, 0);
       provider.dispose();
     });
   });

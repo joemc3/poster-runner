@@ -436,19 +436,29 @@ class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
   /// SyncService during the three-step reconnection handshake.
   /// No manual intervention needed from this provider.
 
-  /// Clear all fulfilled requests from persistent storage
+  /// Clear all fulfilled requests and every review item from persistent storage
   ///
-  /// Used by Fulfilled Log screen's "Clear All" function
+  /// Used by the Delivered log's "Clear All". The review list goes too
+  /// (decision 6): a review item can point at an earlier release, which would
+  /// point at nothing once the fulfilled records are gone. Afterwards
+  /// [reviewCount] is 0. Returns false when either clear failed.
   Future<bool> clearAllFulfilledRequests() async {
+    bool ok = true;
     try {
       await _persistenceService.clearAllFulfilledRequests();
-      _notifyQueueChanged();
-      notifyListeners();
-      return true;
     } catch (e) {
       debugPrint('Error clearing fulfilled requests: $e');
-      return false;
+      ok = false;
     }
+    try {
+      await _persistenceService.clearAllReviewItems();
+    } catch (e) {
+      debugPrint('Error clearing review items: $e');
+      ok = false;
+    }
+    _notifyQueueChanged();
+    notifyListeners();
+    return ok;
   }
 
   /// Notify BleServerService of queue changes
