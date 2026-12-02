@@ -272,6 +272,7 @@ class BleServerService {
 
     try {
       await BlePeripheral.stopAdvertising();
+      _advertisingReports++;
       _isAdvertising = false;
       debugPrint('[BLE Server] Advertising stopped');
     } catch (e) {
@@ -283,7 +284,7 @@ class BleServerService {
   ///
   /// Uses Queue Status Characteristic (B) with Indicate property
   Future<void> sendStatusUpdate(PosterRequest request) async {
-    if (!_isAdvertising && !await _platformSaysAdvertising()) {
+    if (!_isAdvertising) {
       throw StateError('Not advertising - cannot send status update');
     }
 
@@ -327,37 +328,38 @@ class BleServerService {
   /// "Advertising has already started." (Android: "Already started"). The
   /// message is localised on Apple, so the platform is asked instead of the
   /// text being matched; when it says it is advertising, so are we.
+  ///
+  /// Only a failed start asks: Android's answer is a cached flag that a later
+  /// failure or Bluetooth turning off does not clear. An answer that comes
+  /// back after a newer report or a stop is ignored.
   @visibleForTesting
   Future<void> handleAdvertisingStatusUpdate(bool advertising, String? error) async {
     debugPrint('[BLE Server] Advertising status: advertising=$advertising, error=$error');
 
+    final int report = ++_advertisingReports;
     _isAdvertising = advertising;
 
     if (error != null) {
       debugPrint('[BLE Server] Advertising error: $error');
-      if (!advertising && await _platformSaysAdvertising()) {
+      if (!advertising && await _platformSaysAdvertising() && report == _advertisingReports) {
+        _isAdvertising = true;
         debugPrint('[BLE Server] The platform is advertising already - treated as advertising');
       }
     }
   }
 
-  /// Ask the platform whether it is advertising; true sets [isAdvertising]
-  ///
-  /// Also asked before a status update is refused, so a missed or misleading
-  /// status report cannot block sending. A failed query counts as no.
+  /// Advertising status reports and stops so far, so a late platform answer
+  /// cannot overwrite a newer state
+  int _advertisingReports = 0;
+
+  /// Whether the platform says it is advertising; a failed query counts as no
   Future<bool> _platformSaysAdvertising() async {
-    bool? platform;
     try {
-      platform = await _queryAdvertising();
+      return await _queryAdvertising() == true;
     } catch (e) {
       debugPrint('[BLE Server] Could not ask the platform whether it is advertising: $e');
       return false;
     }
-    if (platform == true) {
-      _isAdvertising = true;
-      return true;
-    }
-    return false;
   }
 
   /// Handle client connection status changes

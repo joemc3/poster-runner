@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -336,13 +337,20 @@ void main() {
       expect(queries, 0);
     });
 
-    test('with no report at all, a send asks the platform before refusing', () async {
-      final BleServerService advertising = server(platform: true);
-      await expectLater(advertising.sendStatusUpdate(realisticRelease()), completes);
-      expect(advertising.isAdvertising, isTrue);
+    test('with no report at all, a send is refused without asking (Android caches its answer)', () async {
+      final BleServerService s = server(platform: true);
+      await expectLater(s.sendStatusUpdate(realisticRelease()), throwsStateError);
+      expect(queries, 0);
+    });
 
-      final BleServerService silent = server(platform: null);
-      await expectLater(silent.sendStatusUpdate(realisticRelease()), throwsStateError);
+    test('a platform answer that comes back after a newer report is ignored', () async {
+      final Completer<bool?> answer = Completer<bool?>();
+      final BleServerService s = BleServerService(queryAdvertising: () => answer.future);
+      final Future<void> failed = s.handleAdvertisingStatusUpdate(false, 'Already started');
+      await s.handleAdvertisingStatusUpdate(false, null); // a stop reported meanwhile
+      answer.complete(true);
+      await failed;
+      expect(s.isAdvertising, isFalse);
     });
   });
 }

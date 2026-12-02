@@ -111,9 +111,11 @@ void main() {
   test('refused releases are pushed in Step 2 of the next reconnect', () async {
     final List<PosterRequest> released = await releaseTwoWhileRefused();
 
-    // The next connect: the platform advertises (a full restart, or the
-    // already-advertising fix), and the Back Office runs its handshake.
+    // The next start fails with "already started" while the platform is in
+    // fact advertising: the fix counts that as advertising. Then the Back
+    // Office runs its handshake.
     platform.advertising = true;
+    await server.handleAdvertisingStatusUpdate(false, 'Advertising has already started.');
     expect(await sync.executeReconnectionHandshake(), isTrue);
 
     expect(server.delivered, idsOf(released).toList());

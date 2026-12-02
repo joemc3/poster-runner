@@ -830,7 +830,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 6. **Service Discovery Timing:** Must wait 2+ seconds after connection before subscribing to characteristics
 7. **CCCD Auto-Added:** ble_peripheral automatically adds CCCD descriptors for notify/indicate properties
 8. **Payload Buffering:** BLE server buffers writes with 1-second timer to handle fragmented messages
-9. **Advertising Already Started:** the native peripheral outlives a hot restart, and a second start fails with "Advertising has already started." (Android: "Already started"). `BleServerService` then asks the platform (`BlePeripheral.isAdvertising`) and counts as advertising if it says so; a status update is refused only when the platform also says it is not advertising
+9. **Advertising Already Started:** the native peripheral outlives a hot restart, and a second start fails with "Advertising has already started." (Android: "Already started"). `BleServerService` then asks the platform (`BlePeripheral.isAdvertising`) and counts as advertising if it says so. Only a failed start asks (Android's answer is a cached flag), and an answer that arrives after a newer report or a stop is ignored
 
 ## Design Philosophy
 
