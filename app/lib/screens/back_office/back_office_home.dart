@@ -1,9 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'live_queue_screen.dart';
-import 'fulfilled_log_screen.dart';
+
+import '../../providers/back_office_provider.dart';
 import '../../providers/ble_connection_provider.dart';
+import '../../scanner/scan_keyboard_capture.dart';
+import '../../scanner/scan_release_controller.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/review_count_badge.dart';
+import '../../widgets/scan_outcome_snack_bar.dart';
+import 'fulfilled_log_screen.dart';
+import 'live_queue_screen.dart';
+import 'review_list_screen.dart';
 
 /// Back Office Home Screen
 /// Provides bottom navigation between Live Queue and Fulfilled Log tabs
@@ -11,6 +19,11 @@ import '../../theme/app_theme.dart';
 /// Navigation Structure:
 /// - Tab 1: Live Queue (active screen for processing pending requests)
 /// - Tab 2: Fulfilled Log (view completed requests)
+///
+/// Scanning: owns the [ScanReleaseController] (provided to both tabs) and a
+/// [ScanKeyboardCapture] registered with [HardwareKeyboard] while this screen is
+/// mounted. The capture observes keys and never consumes them, so scans arrive
+/// whatever has focus. The app bar shows the needs-review count.
 
 class BackOfficeHome extends StatefulWidget {
   const BackOfficeHome({super.key});
@@ -22,11 +35,43 @@ class BackOfficeHome extends StatefulWidget {
 class _BackOfficeHomeState extends State<BackOfficeHome> {
   int _currentIndex = 0;
 
+  late final ScanReleaseController _scanController;
+  late final ScanKeyboardCapture _capture;
+
+  @override
+  void initState() {
+    super.initState();
+    _scanController = ScanReleaseController(context.read<BackOfficeProvider>());
+    _scanController.onTimeout = _showOutcome;
+    _capture = ScanKeyboardCapture(onScan: _handleScan);
+    HardwareKeyboard.instance.addHandler(_capture.handleKeyEvent);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_capture.handleKeyEvent);
+    _scanController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleScan(String scan) async {
+    final ScanOutcome outcome = await _scanController.onScan(scan);
+    _showOutcome(outcome);
+  }
+
+  void _showOutcome(ScanOutcome outcome) {
+    if (!mounted) return;
+    showScanOutcomeSnackBar(context, outcome);
+  }
+
+  void _openReviewList() {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (BuildContext context) => const ReviewListScreen()));
+  }
+
   // Screen list
-  final List<Widget> _screens = [
-    const LiveQueueScreen(),
-    const FulfilledLogScreen(),
-  ];
+  final List<Widget> _screens = [const LiveQueueScreen(), const FulfilledLogScreen()];
 
   void _onTabTapped(int index) {
     setState(() {
@@ -69,6 +114,13 @@ class _BackOfficeHomeState extends State<BackOfficeHome> {
 
   @override
   Widget build(BuildContext context) {
+    return ChangeNotifierProvider<ScanReleaseController>.value(
+      value: _scanController,
+      child: _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     return Consumer<BleConnectionProvider>(
       builder: (context, bleConnectionProvider, child) {
         final status = bleConnectionProvider.status;
@@ -78,6 +130,14 @@ class _BackOfficeHomeState extends State<BackOfficeHome> {
           appBar: AppBar(
             title: const Text('Back Office'),
             actions: [
+              Selector<BackOfficeProvider, int>(
+                selector: (BuildContext context, BackOfficeProvider p) => p.reviewCount,
+                builder: (BuildContext context, int count, Widget? child) => ReviewCountBadge(
+                  key: const Key('review-count-badge'),
+                  count: count,
+                  onPressed: _openReviewList,
+                ),
+              ),
               IconButton(
                 icon: Icon(_getBluetoothIcon(status)),
                 color: _getBluetoothIconColor(context, status),
@@ -88,10 +148,7 @@ class _BackOfficeHomeState extends State<BackOfficeHome> {
               ),
             ],
           ),
-          body: IndexedStack(
-            index: _currentIndex,
-            children: _screens,
-          ),
+          body: IndexedStack(index: _currentIndex, children: _screens),
           bottomNavigationBar: BottomNavigationBar(
             currentIndex: _currentIndex,
             onTap: _onTabTapped,

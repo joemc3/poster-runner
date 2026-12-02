@@ -303,7 +303,7 @@ gh issue list
 **On Back Office:**
 1. The request should **appear immediately** in the Live Queue
 2. Check console for: `[Sync Service] Received incoming request`
-3. Tap "PULL" on the request to mark it as fulfilled
+3. Scan a badge and then the poster with a paired HID barcode scanner, or tap "PULL" (with or without a badge scan first) to mark it as fulfilled
 4. **Watch the status update transmit via BLE** to Front Desk
 
 **On Front Desk (Delivered Audit):**
@@ -495,6 +495,11 @@ app/lib/
 │   ├── ble_connection_provider.dart   # BLE connection state (✅ Phase 4 - integrated)
 │   ├── front_desk_provider.dart       # Front Desk data & ops (✅ Phase 4 - BLE integrated)
 │   └── back_office_provider.dart      # Back Office data & ops (✅ Phase 4 - BLE integrated)
+├── scanner/
+│   ├── poster_barcode_parser.dart     # Poster barcode vs badge (OrderNumber_PosterNumber)
+│   ├── scan_keyboard_capture.dart     # HID scanner key events to scans (timing guard)
+│   ├── scan_release_controller.dart   # Badge-then-poster state, 60 s badge timeout
+│   └── scan_release_target.dart       # Interface BackOfficeProvider implements
 ├── theme/
 │   └── app_theme.dart                 # Theme configuration (✅ Complete)
 ├── widgets/
@@ -503,6 +508,8 @@ app/lib/
 │   ├── search_bar_widget.dart         # Search input widget (✅ Complete)
 │   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (✅ Complete with customization)
 │   ├── sync_badge.dart                # Offline queue badge indicator (✅ Complete)
+│   ├── review_count_badge.dart        # Needs-review count in the Back Office app bar
+│   ├── scan_outcome_snack_bar.dart    # Short SnackBar for each scan or PULL
 │   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (✅ Phase 6)
 ├── screens/
 │   ├── role_selection_screen.dart     # Role selection (✅ Complete)
@@ -512,8 +519,9 @@ app/lib/
 │   │   └── delivered_audit_screen.dart # Audit log (✅ Uses FrontDeskProvider)
 │   └── back_office/
 │       ├── back_office_home.dart      # Navigation wrapper (✅ Complete)
-│       ├── live_queue_screen.dart     # Live queue (✅ Uses BackOfficeProvider)
-│       └── fulfilled_log_screen.dart  # Fulfilled log (✅ Uses BackOfficeProvider)
+│       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (✅ Uses BackOfficeProvider)
+│       ├── fulfilled_log_screen.dart  # Fulfilled log (✅ Uses BackOfficeProvider)
+│       └── review_list_screen.dart    # Needs-review list (view, delete, clear all)
 └── services/
     ├── persistence_service.dart       # Hive storage (✅ Complete - Both Front Desk & Back Office)
     ├── ble_service.dart               # BLE GATT Client (✅ Phase 4 - Front Desk)

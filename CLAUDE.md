@@ -368,6 +368,16 @@ All UI components MUST reference `docs/specs/project-theme.md` for:
 - **Queue Screen:** Sort by `timestampSent` (chronological, oldest first)
 - **Delivered Audit Screen:** Sort by `posterNumber` (alphanumeric ascending)
 
+## Barcode Scanning (Back Office)
+
+A runner releases a poster with two scans from an HID barcode scanner paired to the Back Office device: the recipient's badge, then the poster. Code is in `lib/scanner/`; the plan is `docs/plans/scan-to-release.md`.
+
+- `ScanKeyboardCapture` is registered with `HardwareKeyboard` by `BackOfficeHome`. It observes key events and never consumes them. A scan is at least 3 characters, at most 50 ms between keys (`kScanMaxInterKeyGap`, tune on the real scanner), ended by Enter.
+- `PosterBarcodeParser` decides poster or badge. Format for now: `OrderNumber_PosterNumber`, split at the first underscore (e.g. `006RSNA26_T5B-SPCA-9`). A poster scan is one line with no whitespace, both parts non-empty, and no `/`, `:` or `@` in either part; anything else is a badge.
+- `ScanReleaseController` holds the badge-then-poster state. A badge waits 60 seconds (`kBadgeTimeout`); a second badge replaces it. One poster scan releases every pending request with that poster number (order ID first when the queue has it), each with its own record and the badge. A poster with no badge, a re-scan of a released poster, and a timed-out badge go to the needs-review list.
+- PULL works with or without a badge. Without one, the record carries `kPullNoBadgeMessage` as its badge text. PULL also releases every other pending request with the same poster number.
+- The Back Office app bar shows the needs-review count; tapping it opens `ReviewListScreen`.
+
 ## BLE Communication (Phase 5 - COMPLETE)
 
 BLE services are initialized via `BleInitializer` when user selects their role:
@@ -400,6 +410,8 @@ app/lib/
 │   ├── search_bar_widget.dart         # Search input widget (✅ Complete)
 │   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (✅ Complete with customization)
 │   ├── sync_badge.dart                # Offline queue badge indicator (✅ Complete)
+│   ├── review_count_badge.dart        # Needs-review count in the Back Office app bar
+│   ├── scan_outcome_snack_bar.dart    # Short SnackBar for each scan or PULL
 │   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (✅ Complete)
 ├── providers/
 │   ├── theme_provider.dart            # Theme management (✅ Phase 3)
@@ -407,6 +419,11 @@ app/lib/
 │   ├── ble_connection_provider.dart   # BLE connection state (✅ Phase 4 - integrated with BLE)
 │   ├── front_desk_provider.dart       # Front Desk data & ops (✅ Phase 4 - BLE integrated)
 │   └── back_office_provider.dart      # Back Office data & ops (✅ Phase 4 - BLE integrated)
+├── scanner/
+│   ├── poster_barcode_parser.dart     # Poster barcode vs badge (OrderNumber_PosterNumber)
+│   ├── scan_keyboard_capture.dart     # HID scanner key events to scans (timing guard)
+│   ├── scan_release_controller.dart   # Badge-then-poster state, 60 s badge timeout
+│   └── scan_release_target.dart       # Interface BackOfficeProvider implements
 ├── screens/
 │   ├── role_selection_screen.dart     # Role selection (✅ Complete)
 │   ├── front_desk/
@@ -415,8 +432,9 @@ app/lib/
 │   │   └── delivered_audit_screen.dart # Audit log (✅ Complete with BLE)
 │   └── back_office/
 │       ├── back_office_home.dart      # Navigation wrapper (✅ Complete)
-│       ├── live_queue_screen.dart     # Live queue (✅ Complete with BLE)
-│       └── fulfilled_log_screen.dart  # Fulfilled log (✅ Complete with BLE)
+│       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (✅ Complete with BLE)
+│       ├── fulfilled_log_screen.dart  # Fulfilled log (✅ Complete with BLE)
+│       └── review_list_screen.dart    # Needs-review list (view, delete, clear all)
 └── services/
     ├── persistence_service.dart       # Hive storage (✅ Complete)
     ├── ble_service.dart               # BLE GATT Client - Front Desk (✅ Phase 4)
@@ -735,8 +753,12 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/providers/release_path_test.dart` - Shared release step (PULL and scan), queue matching, earlier releases, needs-review list, badge text kept off BLE
 - `test/models/poster_request_test.dart` - Wire-format key sets, value semantics, Hive round trips (PosterRequest, ReviewItem)
 - `test/helpers/hive_test_helper.dart` - Hive in a temporary directory, with restart
+- `test/scanner/poster_barcode_parser_test.dart` - Poster barcode format and the badge guards
+- `test/scanner/scan_keyboard_capture_test.dart` - Scanner timing with timed key events
+- `test/scanner/scan_release_controller_test.dart` - Every badge-then-poster transition, PULL, and the 60 s timeout (fake_async)
+- `test/screens/back_office/back_office_scanning_test.dart` - Back Office widget tests: PULL, waiting banner, review count, review list
 
-**Test Coverage:** Low - models, Back Office provider and persistence; no BLE or screen tests yet
+**Test Coverage:** Low - models, Back Office provider, persistence and scanning; no BLE tests yet
 
 ### Critical Test Scenarios (To Be Implemented)
 

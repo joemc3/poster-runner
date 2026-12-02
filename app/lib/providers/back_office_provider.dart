@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/poster_request.dart';
 import '../models/review_item.dart';
+import '../scanner/scan_release_target.dart';
 import '../services/persistence_service.dart';
 import '../services/sync_service.dart';
 
@@ -20,7 +21,7 @@ import '../services/sync_service.dart';
 /// 1. Provider receives requests via BLE Request Characteristic (A) from SyncService
 /// 2. Provider saves each request to Hive (active_queue box), then adds it to the
 ///    in-memory active queue
-/// 3. User pulls request via Live Queue screen (or, from Stage 2, scans badge and poster)
+/// 3. A badge scan, then a poster scan or a PULL tap, releases it (ScanReleaseController)
 /// 4. The shared [release] step marks it fulfilled, saves it to Hive
 ///    (fulfilled_requests box), and removes it from the active_queue box
 /// 5. Provider transmits status update via BLE Queue Status Characteristic (B) using SyncService
@@ -37,7 +38,7 @@ import '../services/sync_service.dart';
 /// final backOfficeProvider = Provider.of<BackOfficeProvider>(context);
 /// await backOfficeProvider.fulfillRequest(request);
 /// ```
-class BackOfficeProvider extends ChangeNotifier {
+class BackOfficeProvider extends ChangeNotifier implements ScanReleaseTarget {
   final PersistenceService _persistenceService;
 
   // Active queue state
@@ -154,7 +155,8 @@ class BackOfficeProvider extends ChangeNotifier {
   ///
   /// Called when Back Office user presses "PULL" button. A thin wrapper over
   /// [release], so PULL and the scanner share one release step. [badge] is
-  /// optional for now; Stage 2 makes PULL require a waiting badge.
+  /// optional here; on screen, PULL goes through ScanReleaseController.pullPressed,
+  /// which only releases when a badge is waiting.
   ///
   /// Returns true when the fulfilled record was saved.
   Future<bool> fulfillRequest(PosterRequest request, {String? badge}) async {
@@ -170,14 +172,17 @@ class BackOfficeProvider extends ChangeNotifier {
   /// Records among [records] that match a poster scan
   ///
   /// When [orderId] is given, records with that order ID win; otherwise (or
-  /// when none has it) records match on the normalized poster number.
+  /// when none has it) records match on the normalized poster number. In that
+  /// fallback, a record that carries a different order ID of its own never
+  /// matches: it is another order that happens to share the poster number.
   List<PosterRequest> _matching(
     Iterable<PosterRequest> records,
     String posterNumber, {
     String? orderId,
   }) {
     final String? wantedOrder = orderId?.trim();
-    if (wantedOrder != null && wantedOrder.isNotEmpty) {
+    final bool hasWantedOrder = wantedOrder != null && wantedOrder.isNotEmpty;
+    if (hasWantedOrder) {
       final List<PosterRequest> byOrder = records
           .where((PosterRequest r) => r.orderId?.trim() == wantedOrder)
           .toList();
@@ -186,9 +191,14 @@ class BackOfficeProvider extends ChangeNotifier {
       }
     }
     final String wanted = normalizePosterNumber(posterNumber);
-    return records
-        .where((PosterRequest r) => normalizePosterNumber(r.posterNumber) == wanted)
-        .toList();
+    return records.where((PosterRequest r) {
+      if (normalizePosterNumber(r.posterNumber) != wanted) {
+        return false;
+      }
+      final String? ownOrder = r.orderId?.trim();
+      final bool hasOwnOrder = ownOrder != null && ownOrder.isNotEmpty;
+      return !(hasWantedOrder && hasOwnOrder && ownOrder != wantedOrder);
+    }).toList();
   }
 
   /// Find the queued request a poster scan releases
@@ -197,18 +207,26 @@ class BackOfficeProvider extends ChangeNotifier {
   /// number. Among several matches, the oldest by timestampSent wins.
   /// Returns null when nothing in the queue matches.
   PosterRequest? findQueuedMatch(String posterNumber, {String? orderId}) {
+    final List<PosterRequest> matches = findQueuedMatches(posterNumber, orderId: orderId);
+    return matches.isEmpty ? null : matches.first;
+  }
+
+  /// Every queued request a poster scan releases, oldest first
+  ///
+  /// One scan releases all pending requests for the poster (owner, 2026-12-02).
+  /// Same matching as [findQueuedMatch]. Empty when nothing in the queue matches.
+  @override
+  List<PosterRequest> findQueuedMatches(String posterNumber, {String? orderId}) {
     final List<PosterRequest> matches = _matching(_activeQueue, posterNumber, orderId: orderId);
-    if (matches.isEmpty) {
-      return null;
-    }
     matches.sort((PosterRequest a, PosterRequest b) => a.timestampSent.compareTo(b.timestampSent));
-    return matches.first;
+    return matches;
   }
 
   /// Find the most recent earlier release of a poster
   ///
   /// Same matching as [findQueuedMatch], over the fulfilled records. Returns the
   /// one with the latest timestampPulled, or null when the poster was never released.
+  @override
   PosterRequest? findEarlierRelease(String posterNumber, {String? orderId}) {
     final List<PosterRequest> matches = _matching(
       getFulfilledRequests(),
@@ -237,6 +255,7 @@ class BackOfficeProvider extends ChangeNotifier {
   /// field goes over BLE), and notifies listeners.
   ///
   /// Returns the saved record, or null if it could not be saved.
+  @override
   Future<PosterRequest?> release(
     PosterRequest record, {
     required String? badge,
@@ -292,6 +311,7 @@ class BackOfficeProvider extends ChangeNotifier {
   /// Leaving inventory is what counts, so the poster becomes a new record: a
   /// fresh uniqueId, the normalized poster number, timestampSent [scannedAt]
   /// (or now), and source [RequestSource.scan]. It then goes through [release].
+  @override
   Future<PosterRequest?> releaseUnqueued(
     String posterNumber, {
     required String badge,
@@ -330,6 +350,7 @@ class BackOfficeProvider extends ChangeNotifier {
   /// Add a review item (saved before listeners are notified)
   ///
   /// Returns true when the item was saved.
+  @override
   Future<bool> addReviewItem(ReviewItem item) async {
     try {
       await _persistenceService.saveReviewItem(item);

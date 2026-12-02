@@ -146,6 +146,52 @@ void main() {
       expect(provider.findQueuedMatch('A457', orderId: 'ORDER-00')?.uniqueId, 'older');
     });
 
+    test('a poster-number fallback skips requests with a different order ID', () async {
+      await provider.addRequestToQueue(
+        PosterRequest(
+          uniqueId: 'other-order',
+          posterNumber: 'A457',
+          timestampSent: DateTime.utc(2026, 12, 2, 8),
+          status: RequestStatus.sent,
+          isSynced: true,
+          orderId: 'ORDER-11',
+          source: RequestSource.frontDesk,
+        ),
+      );
+      await provider.handleIncomingRequest(
+        requestMessage('no-order', 'A457', DateTime.utc(2026, 12, 2, 9)),
+      );
+
+      // ORDER-22 has no queued request: the fallback matches on poster number,
+      // but never the request that belongs to ORDER-11.
+      expect(provider.findQueuedMatch('A457', orderId: 'ORDER-22')?.uniqueId, 'no-order');
+      expect(
+        provider
+            .findQueuedMatches('A457', orderId: 'ORDER-22')
+            .map((PosterRequest r) => r.uniqueId),
+        <String>['no-order'],
+      );
+      // Without an order ID both match, oldest first.
+      expect(provider.findQueuedMatches('A457').map((PosterRequest r) => r.uniqueId), <String>[
+        'other-order',
+        'no-order',
+      ]);
+      expect(
+        provider
+            .findQueuedMatches('A457', orderId: 'ORDER-11')
+            .map((PosterRequest r) => r.uniqueId),
+        <String>['other-order'],
+      );
+    });
+
+    test('findEarlierRelease skips a release with a different order ID', () async {
+      await provider.releaseUnqueued('A457', badge: 'BADGE-1', orderId: 'ORDER-11');
+
+      expect(provider.findEarlierRelease('A457', orderId: 'ORDER-22'), isNull);
+      expect(provider.findEarlierRelease('A457', orderId: 'ORDER-11')?.releasedToBadge, 'BADGE-1');
+      expect(provider.findEarlierRelease('A457')?.releasedToBadge, 'BADGE-1');
+    });
+
     test('poster numbers are normalized', () async {
       await provider.handleIncomingRequest(
         requestMessage('id-1', 'A457', DateTime.utc(2026, 12, 2, 9)),

@@ -66,7 +66,8 @@
 app/lib/
 ├── models/           # Data models and serialization (PosterRequest, RequestStatus)
 ├── providers/        # Provider state management (4 providers)
-├── screens/          # UI screens organized by role (front_desk/, back_office/)
+├── scanner/          # Barcode scanning: parser, key capture, badge-then-poster controller
+├── screens/          # UI screens organized by role (front_desk/, back_office/ incl. review list)
 ├── widgets/          # Reusable UI components
 ├── services/         # Business logic (persistence, BLE, sync)
 └── theme/           # App theming and styling

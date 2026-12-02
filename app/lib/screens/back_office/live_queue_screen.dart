@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+
 import '../../models/poster_request.dart';
-import '../../theme/app_theme.dart';
 import '../../providers/back_office_provider.dart';
+import '../../scanner/scan_release_controller.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/scan_outcome_snack_bar.dart';
 import '../../widgets/sync_badge.dart';
 
 /// Back Office - Live Request Queue Screen (Tab 1)
@@ -15,42 +18,47 @@ import '../../widgets/sync_badge.dart';
 /// - Large, accessible "PULL" buttons for each item
 /// - Clear visual hierarchy for next task
 /// - Shows pending count in header
+/// - A banner while a scanned badge waits for its poster
 ///
-/// Phase 3 Status: IMPLEMENTED - Uses BackOfficeProvider for state management
-/// Phase 4 TODO: Connect to BLE service for real-time request sync
+/// Uses BackOfficeProvider for the queue and ScanReleaseController (provided by
+/// BackOfficeHome) for PULL and the waiting badge.
 
 class LiveQueueScreen extends StatelessWidget {
   const LiveQueueScreen({super.key});
 
   /// Handle pull button press
   ///
-  /// Uses BackOfficeProvider to fulfill the request and update state.
+  /// Goes through [ScanReleaseController.pullPressed]: with a badge waiting the
+  /// request is released to that badge; without one, with the fixed
+  /// [kPullNoBadgeMessage]. PULL is the fallback for a barcode that will not scan.
   Future<void> _handlePull(BuildContext context, PosterRequest request) async {
-    final backOfficeProvider = Provider.of<BackOfficeProvider>(context, listen: false);
-
-    final success = await backOfficeProvider.fulfillRequest(request);
-
+    final ScanReleaseController controller = context.read<ScanReleaseController>();
+    final ScanOutcome outcome = await controller.pullPressed(request);
     if (!context.mounted) return;
+    showScanOutcomeSnackBar(context, outcome);
+  }
 
-    if (success) {
-      // Show confirmation
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('${request.posterNumber} marked as pulled'),
-          backgroundColor: Theme.of(context).colorScheme.success,
-          duration: const Duration(seconds: 2),
-        ),
-      );
-    } else {
-      // Show error message
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Error fulfilling request'),
-          backgroundColor: Theme.of(context).colorScheme.error,
-          duration: const Duration(seconds: 3),
-        ),
-      );
-    }
+  /// Slim banner shown while a badge waits for its poster
+  Widget _buildBadgeBanner(String badge, TextTheme textTheme, ColorScheme colorScheme) {
+    return Container(
+      key: const Key('waiting-badge-banner'),
+      color: colorScheme.info,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Icon(Icons.badge_outlined, size: 20, color: colorScheme.onInfo),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Badge scanned: ${shortenScanText(badge)} - scan the poster or tap PULL',
+              style: textTheme.bodyMedium?.copyWith(color: colorScheme.onInfo),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -61,6 +69,7 @@ class LiveQueueScreen extends StatelessWidget {
     return Consumer<BackOfficeProvider>(
       builder: (context, backOfficeProvider, child) {
         final activeQueue = backOfficeProvider.activeQueue;
+        final String? waitingBadge = context.watch<ScanReleaseController>().waitingBadge;
 
         return Scaffold(
           backgroundColor: colorScheme.surface, // Pure white (light) / Near black (dark) - per spec
@@ -73,16 +82,10 @@ class LiveQueueScreen extends StatelessWidget {
                   padding: const EdgeInsets.all(16.0),
                   child: Row(
                     children: [
-                      Text(
-                        'ACTIVE QUEUE',
-                        style: textTheme.headlineSmall,
-                      ),
+                      Text('ACTIVE QUEUE', style: textTheme.headlineSmall),
                       const SizedBox(width: 8),
                       Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                         decoration: BoxDecoration(
                           color: colorScheme.warning,
                           borderRadius: BorderRadius.circular(16),
@@ -103,6 +106,8 @@ class LiveQueueScreen extends StatelessWidget {
                     ],
                   ),
                 ),
+
+                if (waitingBadge != null) _buildBadgeBanner(waitingBadge, textTheme, colorScheme),
 
                 const Divider(height: 1),
 
@@ -154,12 +159,7 @@ class LiveQueueScreen extends StatelessWidget {
             color: Theme.of(context).dividerTheme.color ?? Colors.grey[300]!,
             width: 1,
           ),
-          left: isNext
-              ? BorderSide(
-                  color: colorScheme.primary,
-                  width: 4,
-                )
-              : BorderSide.none,
+          left: isNext ? BorderSide(color: colorScheme.primary, width: 4) : BorderSide.none,
         ),
       ),
       child: Padding(
@@ -216,7 +216,8 @@ class LiveQueueScreen extends StatelessWidget {
                         child: Text(
                           receivedTime,
                           style: textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurface, // True Black (light) / Pure White (dark) for proper contrast
+                            color: colorScheme
+                                .onSurface, // True Black (light) / Pure White (dark) for proper contrast
                           ),
                         ),
                       ),
@@ -231,15 +232,14 @@ class LiveQueueScreen extends StatelessWidget {
                     backgroundColor: colorScheme.success,
                     foregroundColor: colorScheme.onSuccess, // Use theme color for proper contrast
                     minimumSize: const Size(100, 56),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   ),
                   child: Text(
                     'PULL',
                     style: textTheme.labelLarge?.copyWith(
                       fontSize: 16,
-                      color: colorScheme.onSuccess, // Use theme color (white in light, black in dark)
+                      color:
+                          colorScheme.onSuccess, // Use theme color (white in light, black in dark)
                     ),
                   ),
                 ),
@@ -278,16 +278,12 @@ class LiveQueueScreen extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               'All caught up!',
-              style: textTheme.headlineMedium?.copyWith(
-                color: colorScheme.neutral,
-              ),
+              style: textTheme.headlineMedium?.copyWith(color: colorScheme.neutral),
             ),
             const SizedBox(height: 8),
             Text(
               'No pending requests at this time.',
-              style: textTheme.bodyLarge?.copyWith(
-                color: colorScheme.neutral,
-              ),
+              style: textTheme.bodyLarge?.copyWith(color: colorScheme.neutral),
               textAlign: TextAlign.center,
             ),
           ],

@@ -1,6 +1,6 @@
 # Plan: Scan to Release
 
-**Status:** Stages 0 to 2 being built (work order poster-runner-2026-12-02-01). Written 2026-12-01 in a research session; re-read against the code and corrected on 2026-12-02 (see "Corrections after re-reading the code").
+**Status:** Stages 0 to 2 built (work order poster-runner-2026-12-02-01). Written 2026-12-01 in a research session; re-read against the code and corrected on 2026-12-02 (see "Corrections after re-reading the code").
 **Branch:** `feature/scan-to-release`
 **This file is temporary.** Before the pull request merges, fold the decisions into the specs in `docs/specs/` and delete this file.
 
@@ -35,11 +35,11 @@ Everything else stays: Front Desk, Back Office, the BLE protocol, the queue orde
 
 The hub settled these as this plan recommended; the owner was asked on 2026-12-02 and started the work without changing them. Each can be undone in code.
 
-1. **PULL button:** kept, as the fallback for a poster barcode that will not scan. It too requires a badge scan first: without a waiting badge, PULL only prompts for one. Every release therefore has a badge.
+1. **PULL button:** kept, as the fallback for a poster barcode that will not scan. PULL works without a badge (owner, 2026-12-02): with no badge waiting it releases and records the fixed text "Released by PULL, no badge scan" (`kPullNoBadgeMessage`) in place of a badge; with a badge waiting it records that badge and clears it.
 2. **Poster scanned again after release:** goes on the review list, showing the earlier release time and badge. No second release.
 3. **Badge timeout:** 60 seconds, held in one named constant. A timed-out badge returns the scanner to idle and adds a review item.
-4. **Duplicate poster numbers in the queue:** match the oldest by `timestampSent`; match on order ID wherever the queued request has one.
-5. **Poster barcode format:** not final. One small parser class with a placeholder format; anything that parses as a poster is a poster, everything else is a badge.
+4. **Duplicate poster numbers in the queue:** one scan (or PULL) releases all pending requests with that poster number, each with its own record and the same badge text (owner, 2026-12-02; this replaced "match the oldest"). Match on order ID wherever a queued request has one; a queued request with a different order ID is never matched. "Already released" applies only when no pending request matches.
+5. **Poster barcode format:** `OrderNumber_PosterNumber`, split at the first underscore (owner, 2026-12-02). Example from an RSNA label: `006RSNA26_T5B-SPCA-9` is order number `006RSNA26` and poster number `T5B-SPCA-9`; everything after the first underscore is the poster number. No title in this format. A poster scan is one line with no whitespace, both parts non-empty, and no `/`, `:` or `@` in either part; everything else is a badge. The format lives in one parser class so it can change.
 
 ## Corrections after re-reading the code (2026-12-02)
 
