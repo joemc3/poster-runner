@@ -54,7 +54,7 @@ class BleConnectionProvider extends ChangeNotifier {
 
   // Scan subscription
   StreamSubscription<DiscoveredDevice>? _scanSubscription;
-  List<DiscoveredDevice> _discoveredDevices = [];
+  final List<DiscoveredDevice> _discoveredDevices = [];
 
   BleConnectionProvider({BleService? bleService}) : _bleService = bleService {
     if (_bleService != null) {
@@ -251,9 +251,7 @@ class BleConnectionProvider extends ChangeNotifier {
         debugPrint('[BLE Connection Provider] Disconnected');
 
         // Show warning banner if this was unexpected
-        if (_errorMessage == null) {
-          _errorMessage = 'Connection lost';
-        }
+        _errorMessage ??= 'Connection lost';
         break;
     }
 
