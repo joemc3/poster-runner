@@ -63,4 +63,38 @@ void main() {
       expect(PosterBarcodeParser.parse('BEGIN:VCARD;FN:Ada_Lovelace;END:VCARD'), isNull);
     });
   });
+
+  group('PosterBarcodeParser.splitAtPosterLines', () {
+    const String badge = '100001\$RSNA1226\$Ada\$Lovelace\$Example Co';
+
+    test('a one-line scan is returned whole', () {
+      expect(PosterBarcodeParser.splitAtPosterLines(badge), <String>[badge]);
+      expect(PosterBarcodeParser.splitAtPosterLines('006RSNA26_A102'), <String>['006RSNA26_A102']);
+    });
+
+    test('a badge joined to a poster splits into badge then poster', () {
+      expect(PosterBarcodeParser.splitAtPosterLines('$badge\n006RSNA26_A102'), <String>[badge, '006RSNA26_A102']);
+    });
+
+    test('a vCard stays one scan', () {
+      const String vcard = 'BEGIN:VCARD\nVERSION:3.0\nFN:Ada Lovelace\nEMAIL:ada@example.org\nEND:VCARD';
+      expect(PosterBarcodeParser.splitAtPosterLines(vcard), <String>[vcard]);
+    });
+
+    test('a vCard then a poster splits after the vCard', () {
+      const String vcard = 'BEGIN:VCARD\nFN:Ada Lovelace\nEND:VCARD';
+      expect(PosterBarcodeParser.splitAtPosterLines('$vcard\n006RSNA26_A102'), <String>[vcard, '006RSNA26_A102']);
+    });
+
+    test('two posters, and badge poster badge, keep their order', () {
+      expect(
+        PosterBarcodeParser.splitAtPosterLines('006RSNA26_A101\n006RSNA26_A102'),
+        <String>['006RSNA26_A101', '006RSNA26_A102'],
+      );
+      expect(
+        PosterBarcodeParser.splitAtPosterLines('$badge\n006RSNA26_A101\nOTHER-BADGE'),
+        <String>[badge, '006RSNA26_A101', 'OTHER-BADGE'],
+      );
+    });
+  });
 }

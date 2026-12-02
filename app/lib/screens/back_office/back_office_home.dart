@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../providers/back_office_provider.dart';
 import '../../providers/ble_connection_provider.dart';
+import '../../scanner/poster_barcode_parser.dart';
 import '../../scanner/scan_keyboard_capture.dart';
 import '../../scanner/scan_release_controller.dart';
 import '../../theme/app_theme.dart';
@@ -55,9 +56,13 @@ class _BackOfficeHomeState extends State<BackOfficeHome> {
     super.dispose();
   }
 
+  /// A badge and a poster typed in one stream arrive as one scan; they are
+  /// split at the poster line and handled in order (badge, then poster).
   Future<void> _handleScan(String scan) async {
-    final ScanOutcome outcome = await _scanController.onScan(scan);
-    _showOutcome(outcome);
+    for (final String part in PosterBarcodeParser.splitAtPosterLines(scan)) {
+      final ScanOutcome outcome = await _scanController.onScan(part);
+      _showOutcome(outcome);
+    }
   }
 
   void _showOutcome(ScanOutcome outcome) {

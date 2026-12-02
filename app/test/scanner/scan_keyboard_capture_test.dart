@@ -127,6 +127,33 @@ void main() {
     expect(scans, <String>['006RSNA26_A101']);
   });
 
+  test('a person typing with 80 to 250 ms gaps then Enter is taken as a scan', () {
+    // The known cost of the 300 ms limit (plan decision 7: scans count whatever
+    // has focus). A Back Office person typing A101 and Enter quickly, in the
+    // Delivered log search field or anywhere, gives a scan, which the release
+    // controller takes as a badge.
+    for (final int gap in <int>[80, 120, 160, 200, 250]) {
+      scans.clear();
+      inFakeTime((FakeAsync async) {
+        feed(typed('A101', Duration(milliseconds: gap), start: Duration(seconds: gap)));
+      });
+      expect(scans, <String>['A101'], reason: '$gap ms gaps');
+    }
+    // Uneven typing inside the same range
+    scans.clear();
+    const Duration t0 = Duration(seconds: 900);
+    inFakeTime((FakeAsync async) {
+      feed(<KeyEvent>[
+        charDown('A', t0),
+        charDown('1', t0 + const Duration(milliseconds: 90)),
+        charDown('0', t0 + const Duration(milliseconds: 330)),
+        charDown('1', t0 + const Duration(milliseconds: 450)),
+        enterDown(t0 + const Duration(milliseconds: 680)),
+      ]);
+    });
+    expect(scans, <String>['A101']);
+  });
+
   test('two scans 5 s apart are two scans', () {
     inFakeTime((FakeAsync async) {
       feed(typed('BADGE-1', fast));
