@@ -379,6 +379,7 @@ A runner releases a poster with two scans from an HID barcode scanner paired to 
 - `ScanReleaseController` holds the badge-then-poster state. A badge waits 60 seconds (`kBadgeTimeout`); a second badge replaces it. One poster scan releases every pending request with that poster number (when the scan carries an order number, a request with that order ID must also have that poster number; requests with a different order ID never match), each with its own record and the badge. A poster with no badge, a re-scan of a released poster, and a timed-out badge go to the needs-review list; so does a badge still waiting when Back Office closes.
 - PULL works with or without a badge. Without one, the record carries `kPullNoBadgeMessage` as its badge text. PULL also releases every other pending request with the same poster number. A PULL on a row that is no longer queued (a double tap, or a scan got there first) does nothing.
 - The Back Office app bar shows the needs-review count; tapping it opens `ReviewListScreen`.
+- The Delivered log (`FulfilledLogScreen`, rows from `DeliveredLogRow`) shows under each poster the recipient (badge text collapsed to one line with an ellipsis, or `kPullNoBadgeMessage`; no line when there is no badge text) and "Order X - Title" where known. Search (`fulfilledRecordMatches`) matches poster number, badge text, title and order ID, case-insensitively, query trimmed. Clear All also clears the review list (`clearAllFulfilledRequests`); its dialog names both with counts, and the review count returns to zero.
 
 ## BLE Communication (Phase 5 - COMPLETE)
 
@@ -414,6 +415,7 @@ app/lib/
 │   ├── sync_badge.dart                # Offline queue badge indicator (Complete)
 │   ├── review_count_badge.dart        # Needs-review count in the Back Office app bar
 │   ├── scan_outcome_snack_bar.dart    # Short SnackBar for each scan or PULL
+│   ├── delivered_log_row.dart         # Back Office Delivered log row: times, recipient, order and title
 │   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (Complete)
 ├── providers/
 │   ├── theme_provider.dart            # Theme management (Phase 3)
@@ -435,7 +437,7 @@ app/lib/
 │   └── back_office/
 │       ├── back_office_home.dart      # Navigation wrapper (Complete)
 │       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (Complete with BLE)
-│       ├── fulfilled_log_screen.dart  # Fulfilled log (Complete with BLE)
+│       ├── fulfilled_log_screen.dart  # Delivered log: search, Clear All with the review list (Complete with BLE)
 │       └── review_list_screen.dart    # Needs-review list (view, delete, clear all)
 └── services/
     ├── persistence_service.dart       # Hive storage (Complete)
@@ -751,7 +753,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 
 **Implemented Tests:**
 - `test/widget_test.dart` - Smoke test verifying app launches with role selection
-- `test/providers/back_office_provider_test.dart` - Back Office active queue persistence across restarts
+- `test/providers/back_office_provider_test.dart` - Back Office active queue persistence across restarts; Clear All group (delivered records and review list cleared together)
 - `test/providers/release_path_test.dart` - Shared release step (PULL and scan), queue matching, earlier releases, needs-review list, badge text kept off BLE
 - `test/models/poster_request_test.dart` - Wire-format key sets, value semantics, Hive round trips (PosterRequest, ReviewItem)
 - `test/helpers/hive_test_helper.dart` - Hive in a temporary directory, with restart
@@ -759,6 +761,9 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/scanner/scan_keyboard_capture_test.dart` - Scanner timing with timed key events
 - `test/scanner/scan_release_controller_test.dart` - Every badge-then-poster transition, PULL, and the 60 s timeout (fake_async)
 - `test/screens/back_office/back_office_scanning_test.dart` - Back Office widget tests: PULL, waiting banner, review count, review list
+- `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text
+- `test/screens/back_office/fulfilled_log_search_test.dart` - Delivered log search fields and the Clear All confirmation text
+- `test/screens/back_office/delivered_log_screen_test.dart` - Delivered log widget tests: recipient lines, search by badge, Clear All emptying the log and the review count
 - `test/services/ble_server_service_test.dart` - Characteristic B status payload size and the short-form fallback
 - `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 

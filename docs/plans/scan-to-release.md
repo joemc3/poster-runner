@@ -1,6 +1,6 @@
 # Plan: Scan to Release
 
-**Status:** Stages 0 to 2 built (work order poster-runner-2026-12-02-01, pull request #50, merged). Stage 3 being built (work order poster-runner-2026-12-02-02). Written 2026-12-01 in a research session; re-read against the code and corrected on 2026-12-02 (see "Corrections after re-reading the code" and "Corrections for Stage 3").
+**Status:** Stages 0 to 2 built (work order poster-runner-2026-12-02-01, pull request #50, merged). Stage 3 built (work order poster-runner-2026-12-02-02). Written 2026-12-01 in a research session; re-read against the code and corrected on 2026-12-02 (see "Corrections after re-reading the code" and "Corrections for Stage 3").
 **Branch:** `feature/scan-to-release` (Stages 0 to 2), `feature/scan-to-release-stage-3` (Stage 3)
 **This file is temporary.** It stays until the hardware checklist below has been run on real devices, because that checklist is the work still open; then the decisions are folded into the specs in `docs/specs/` and this file is deleted. (Corrected 2026-12-02: it first said to delete it before the Stages 0 to 2 pull request merged, which would have dropped the checklist.)
 
@@ -105,6 +105,11 @@ Without this stage, every scan after a Back Office restart becomes a "not in que
 ### Stage 3: Front Desk and the Delivered log
 
 Corrected 2026-12-02 against `7457295` (see "Corrections for Stage 3").
+
+**Built (2026-12-02, `deeeeea` and `5b999e5`).** The status update on Characteristic B carries `posterNumber` and `timestampSent`, with the short form sent when the full payload does not fit the client's reported limit. The Front Desk records a fulfilled release it never sent, saved before it is shown, keyed on `uniqueId` like the full-sync read. Each Delivered log row shows the recipient (badge text on one line with an ellipsis, or `kPullNoBadgeMessage`) and "Order X - Title" where known (`widgets/delivered_log_row.dart`). Search covers poster number, badge text, title and order ID. Clear All also clears the review list. The specs were updated to match. Two follow-ups are left open:
+
+- A vCard badge is shown as raw text on one line. Showing only the `FN` name would be a later choice.
+- The current barcode format (`OrderNumber_PosterNumber`) carries no title, so the title part of the order-and-title line stays empty until a format carries one.
 
 - **Front Desk, released posters it never sent:**
   - Today `handleStatusUpdate` (`front_desk_provider.dart:174-208`) drops a status update for an unknown uniqueId (:185-188). The B payload has no `posterNumber` (`poster_request.dart:224-230`).
