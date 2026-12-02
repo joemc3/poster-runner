@@ -60,6 +60,7 @@ class _BackOfficeHomeState extends State<BackOfficeHome> {
   /// split at the poster line and handled in order (badge, then poster).
   Future<void> _handleScan(String scan) async {
     for (final String part in PosterBarcodeParser.splitAtPosterLines(scan)) {
+      if (!mounted) return;
       final ScanOutcome outcome = await _scanController.onScan(part);
       _showOutcome(outcome);
     }

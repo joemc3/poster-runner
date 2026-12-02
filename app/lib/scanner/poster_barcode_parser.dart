@@ -2,6 +2,7 @@
 library;
 
 import '../providers/back_office_provider.dart';
+import 'scan_keyboard_capture.dart';
 
 /// What a poster barcode carries
 class PosterBarcode {
@@ -76,14 +77,18 @@ class PosterBarcodeParser {
     final List<String> scans = <String>[];
     final List<String> badgeLines = <String>[];
     void flushBadge() {
-      if (badgeLines.isNotEmpty) {
-        scans.add(badgeLines.join('\n'));
-        badgeLines.clear();
+      final String badge = badgeLines.join('\n');
+      badgeLines.clear();
+      // A blank or too-short piece is not a scan (the capture's own rule)
+      if (badge.trim().length >= kScanMinLength) {
+        scans.add(badge);
       }
     }
 
     for (final String line in lines) {
-      if (parse(line) != null) {
+      // parse trims, so a line with space around it (a folded vCard line) is
+      // checked as it is: it stays part of the badge
+      if (line == line.trim() && parse(line) != null) {
         flushBadge();
         scans.add(line);
       } else {

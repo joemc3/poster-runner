@@ -9,9 +9,11 @@ import 'package:flutter/services.dart';
 ///
 /// 300 ms, measured on the real scanner: an Eyoyo paired over Bluetooth to a
 /// Mac sent `006RSNA26_A101` with gaps of about 100 to 125 ms and up to 174 ms
-/// (2026-12-02). The cost is that fast typing on the device's own keyboard,
-/// ended by Enter, can be taken for a scan; scans still count whatever has
-/// focus (scan-to-release plan, decision 7).
+/// (2026-12-02). The cost, accepted by Joe on 2026-12-02 (scan-to-release
+/// plan, decision 7: scans count whatever has focus): fast typing on the
+/// device's own keyboard, ended by Enter, is taken for a scan. Typed text is a
+/// badge, so it replaces a waiting badge, or becomes the badge the next poster
+/// is released to. A scanner prefix is the later option if that bites.
 const Duration kScanMaxInterKeyGap = Duration(milliseconds: 300);
 
 /// Fewest characters a scan can have

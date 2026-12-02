@@ -96,5 +96,17 @@ void main() {
         <String>[badge, '006RSNA26_A101', 'OTHER-BADGE'],
       );
     });
+  
+    test('a folded vCard line with an underscore stays in the badge', () {
+      const String vcard = 'BEGIN:VCARD\nNOTE:member id\n ACME_T5B\nEND:VCARD';
+      expect(PosterBarcodeParser.splitAtPosterLines(vcard), <String>[vcard]);
+    });
+
+    test('blank or too-short pieces between posters are dropped', () {
+      expect(PosterBarcodeParser.splitAtPosterLines('006RSNA26_A101\n\n006RSNA26_A102\n '), <String>[
+        '006RSNA26_A101',
+        '006RSNA26_A102',
+      ]);
+    });
   });
 }
