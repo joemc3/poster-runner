@@ -4,7 +4,7 @@ description: Quick project status summary (concise version of dashboard)
 
 # Quick Project Status
 
-Display a concise project status overview - faster than full dashboard.
+Display a concise project status overview - faster than full dashboard. GitHub Issues is the only tracker.
 
 ## Your Task
 
@@ -12,15 +12,22 @@ Display a concise project status overview - faster than full dashboard.
 
    ```bash
    # Get task counts by status
-   gh issue list --label task --state open --json state | wc -l
-   gh issue list --label task --state closed --json state | wc -l
+   gh issue list --label task --state open --limit 500 --json number --jq length
+   gh issue list --label task --state closed --limit 500 --json number --jq length
 
-   # Get in-progress and ready work
-   ~/.local/bin/bd list --status in_progress
-   ~/.local/bin/bd ready --limit 3
+   # In progress: open tasks with an assignee or the in-progress label
+   gh issue list --state open --label task --json number,title,assignees,labels \
+     --jq '.[] | select((.assignees | length > 0) or ([.labels[].name] | index("in-progress")))'
 
-   # Get blocked tasks
-   ~/.local/bin/bd blocked
+   # Ready: open, unassigned tasks (drop ones with an open "Blocked by #N"), sorted by P0-P4 label
+   gh issue list --state open --label task --search "no:assignee" --json number,title,labels,body
+
+   # Blocked: "blocked" label, or a "Blocked by #N" line whose #N is still open
+   gh issue list --state open --label blocked --json number,title
+   gh issue list --state open --search "\"Blocked by\" in:body" --json number,title,body
+
+   # Open PRs
+   gh pr list --json number,title
 
    # Get current branch (if in worktree)
    git branch --show-current
@@ -29,38 +36,38 @@ Display a concise project status overview - faster than full dashboard.
 2. **Calculate key metrics:**
    - Overall completion percentage
    - Tasks in progress count
-   - Tasks ready to start count
+   - Tasks ready to start count (show top 3 by priority label)
    - Tasks blocked count
 
-3. **Display concise status:**
+3. **Display concise status.**
 
 ## Example Output Format
 
 ```
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+======================================
         PROJECT STATUS
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+======================================
 
-📊 Progress: 40% (6/15 tasks complete)
+Progress: 40% (6/15 tasks complete)
 
-⚡ In Progress: 2
+In Progress: 2
   #3: Implement user signup API
   #12: Implement data export
 
-🎯 Ready: 3
+Ready: 3
   #4: Implement user login API (P1)
   #13: Add data import (P2)
   #18: Add error logging (P3)
 
-🚫 Blocked: 4 tasks
+Blocked: 4 tasks
 
-🔀 Open PRs: 1
+Open PRs: 1
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+======================================
 
-💡 Next: Work on #4 (high priority, unblocks 2 tasks)
+Next: Work on #4 (high priority, unblocks 2 tasks)
 
-For detailed view: /pm:dashboard
+For detailed view: /pm-dashboard
 ```
 
 ## Current Context (if in worktree)
@@ -68,34 +75,24 @@ For detailed view: /pm:dashboard
 If the agent is currently in a worktree working on an issue, show additional context:
 
 ```
-📍 Currently Working On
+Currently Working On
   Issue: #3 - Implement user signup API
   Branch: feature/issue-3-signup-api
   Status: In progress (2 hours)
-  Last sync: 1 hour ago
+  Last sync: 1 hour ago (latest progress comment on the issue)
 
-  💡 Consider running: /pm:issue-sync 3
+  Consider running: /pm-issue-sync 3
 ```
-
-## Color/Emoji Legend
-
-- 📊 Metrics
-- ⚡ In Progress
-- 🎯 Ready
-- 🚫 Blocked
-- 🔀 Pull Requests
-- 📍 Current Context
-- 💡 Suggestion
 
 ## When to Use This vs Dashboard
 
-**Use /pm:status when:**
+**Use /pm-status when:**
 - Quick check-in at session start
 - Want to know what to work on next
 - Checking if anything is blocked
 - Fast status update
 
-**Use /pm:dashboard when:**
+**Use /pm-dashboard when:**
 - Need full epic breakdown
 - Planning next sprint
 - Reviewing entire project

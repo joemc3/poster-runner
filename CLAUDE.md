@@ -18,11 +18,8 @@ flutter run  # Run on two devices to test BLE sync
 **View current work:**
 ```bash
 # Session start protocol (AUTOMATIC)
-export PATH="$PATH:/Users/joemc3/.local/bin"
 git pull --rebase
-bd sync
-bd ready --limit 5
-bd blocked
+gh issue list --state open --label task --search "no:assignee"  # ready work
 /context-prime  # Load project context
 
 # View all issues
@@ -33,6 +30,21 @@ gh issue list --label task
 **Work tracking:** All development is tracked in [GitHub Issues](https://github.com/joemc3/poster-runner/issues). See [Epic #35](https://github.com/joemc3/poster-runner/issues/35) for completed foundation work.
 
 ## Essential Commands
+
+### Check and tidy (repository root)
+
+```bash
+make check   # flutter analyze, then flutter test, in app/; must exit 0 before a commit is called green
+make tidy    # stops whatever a session here started (the macOS app run from app/build); says so when nothing is running
+```
+
+To see scan to release in the real macOS app (no scanner needed; isolated Hive store, scans sent as fast timed key events, screenshot path printed at the end):
+
+```bash
+cd app && flutter test integration_test/back_office_scan_driver_test.dart -d macos
+```
+
+`make check` is the one check command for this repository. `make tidy` is the cleanup step at the end of every session; this project uses no containers or shared data, so it only stops local processes.
 
 ### Development
 ```bash
@@ -99,7 +111,7 @@ git push -u origin <branch-name>  # Always push immediately after commit
 
 ## CCPM Integration
 
-This project uses GitHub issues as the source of truth with BEADS for local tracking.
+GitHub Issues is the only tracker for this project. Beads (`bd`) was retired on 2026-12-02; do not use it. Priority is a `P0` to `P4` label, work underway carries `in-progress` and an assignee, and a dependency is a `Blocked by #N` line in the issue body (with the `blocked` label).
 
 ### Breaking Down Epics (Automated)
 
@@ -107,9 +119,7 @@ Use `/pm-epic-breakdown` to automatically:
 - Read PRD/TAD/specs
 - Identify major features
 - Create GitHub issues for epics and tasks (with appropriate labels)
-- Establish BEADS entries
-- Set up dependencies
-- Commit everything to git
+- Set up dependencies (`Blocked by #N` lines, epic checklists)
 
 ### Starting Work on a GitHub Issue
 
@@ -117,7 +127,7 @@ Use `/pm-issue-start <number>` to:
 - Create a feature branch
 - Establish a git worktree in a separate directory
 - Change to that directory
-- Update BEADS status to in_progress
+- Assign the issue and add the `in-progress` label
 - Load issue context
 
 Work must occur in the worktree, not on the main branch.
@@ -127,16 +137,15 @@ Work must occur in the worktree, not on the main branch.
 ALWAYS work in the feature branch/worktree created by `/pm-issue-start`.
 
 - Sync progress via `/pm-issue-sync <number>`
-- Update BEADS locally with `bd update`
 - Create newly-discovered tasks with `/pm-task-create`
-- Track dependencies with `bd dep`
+- Track dependencies with `Blocked by #N` lines in issue bodies
 - Check other agents' work to avoid conflicts
 
 ### Checking Status
 
 - `/pm-dashboard` - Full project overview
 - `/pm-status` - Summary view
-- Next priority tasks via `bd ready`
+- Next priority tasks: open, unassigned `task` issues by priority label
 
 ### Why This Workflow
 
@@ -148,12 +157,11 @@ ALWAYS work in the feature branch/worktree created by `/pm-issue-start`.
 
 Runs only when user explicitly says "done," "end session," or "stop":
 
-1. Ask about completed work and update both BEADS and GitHub issues with closure details
-2. Ask about in-progress work and update both systems with progress notes
-3. Sync BEADS to git with descriptive commit message listing completed and in-progress issues
-4. Ask about Pull Request creation
-5. Show next available work via `bd ready --limit 3`
-6. Display session summary showing completed issues, in-progress items, PRs created, next work, epic progress, and branch status
+1. Ask about completed work and close the GitHub issues with closure details
+2. Ask about in-progress work and add progress notes as issue comments
+3. Ask about Pull Request creation
+4. Show the next available work (open, unassigned `task` issues by priority label)
+5. Display session summary showing completed issues, in-progress items, PRs created, next work, epic progress, and branch status
 
 ## Installed Dependencies
 
@@ -205,6 +213,14 @@ The entire application revolves around a single data structure: `PosterRequest` 
 - `timestampSent` (DateTime): When request was submitted
 - `timestampPulled` (DateTime?): When marked as fulfilled
 - `isSynced` (bool): Whether current state has been transmitted via BLE
+- `releasedToBadge` (String?): Raw badge text scanned at release (local only)
+- `orderId` (String?): Order ID from the poster barcode (local only)
+- `posterTitle` (String?): Poster title from the poster barcode (local only)
+- `source` (RequestSource?): `frontDesk` or `scan` (local only)
+
+The last four (and `isSynced`) are never sent over BLE; the wire format is unchanged.
+
+**Review items:** `ReviewItem` (`lib/models/review_item.dart`) records a problem scan (`ReviewKind`: posterWithoutBadge, badgeTimedOut, alreadyReleased) in the `needs_review` box. Local only.
 
 **Serialization Capabilities:**
 - `toJson()` / `fromJson()`: Full object serialization for storage and transmission
@@ -213,7 +229,7 @@ The entire application revolves around a single data structure: `PosterRequest` 
 - `fromJsonSynced()`: Factory constructor with explicit sync state control
 
 **Hive Integration:**
-- Type adapters defined with annotations (typeId: 0 for PosterRequest, typeId: 1 for RequestStatus)
+- Type adapters defined with annotations (typeId: 0 PosterRequest, 1 RequestStatus, 2 ReviewItem, 3 ReviewKind, 4 RequestSource)
 - Run `flutter pub run build_runner build` to generate adapter code
 - Box key uses `uniqueId` field for fast lookups
 
@@ -256,7 +272,9 @@ The entire application revolves around a single data structure: `PosterRequest` 
 **Technology:** Hive (local NoSQL database)
 
 **Hive Boxes:**
+- `active_queue` - Back Office queue of received, not yet fulfilled requests (survives restart)
 - `fulfilled_requests` - Back Office fulfilled requests
+- `needs_review` - Back Office problem scans for staff to review by hand
 - `submitted_requests` - Front Desk submitted requests
 - `delivered_audit` - Front Desk delivered audit (synced from Back Office)
 - `app_preferences` - Theme and app settings
@@ -289,12 +307,12 @@ The PosterRequest model uses field names that align with the Data Structure Spec
 **JSON Serialization Approach:**
 - Manual serialization (no json_serializable or freezed) for maximum control over BLE payload format
 - DateTime objects serialized to ISO 8601 strings for standard compliance
-- `isSynced` field intentionally excluded from JSON (local-only field)
+- `isSynced`, `releasedToBadge`, `orderId`, `posterTitle` and `source` intentionally excluded from JSON (local-only fields)
 - Specialized methods (`toRequestCharacteristicJson`, `toQueueStatusJson`) for BLE characteristics
 
 **Hive Type Adapter Strategy:**
 - Annotations-based approach using hive_generator for compile-time safety
-- Type IDs: 0 (PosterRequest), 1 (RequestStatus)
+- Type IDs: 0 (PosterRequest), 1 (RequestStatus), 2 (ReviewItem), 3 (ReviewKind), 4 (RequestSource)
 - Generate adapters with: `flutter pub run build_runner build`
 - Required before first app run after cloning repository
 
@@ -349,6 +367,16 @@ All UI components MUST reference `docs/specs/project-theme.md` for:
 - **Queue Screen:** Sort by `timestampSent` (chronological, oldest first)
 - **Delivered Audit Screen:** Sort by `posterNumber` (alphanumeric ascending)
 
+## Barcode Scanning (Back Office)
+
+A runner releases a poster with two scans from an HID barcode scanner paired to the Back Office device: the recipient's badge, then the poster. Code is in `lib/scanner/`; the plan is `docs/plans/scan-to-release.md`.
+
+- `ScanKeyboardCapture` is registered with `HardwareKeyboard` by `BackOfficeHome`. It observes key events and never consumes them. A scan is at least 3 characters, at most 50 ms between keys (`kScanMaxInterKeyGap`, tune on the real scanner), ended by Enter. Enter is held: a key stamped within the gap after it continues the same scan with a newline (multi-line badges such as a vCard arrive as one scan), judged by event timestamps; the hold timer (`kScanEnterHoldSlack` times the gap) only emits when no further key arrives.
+- `PosterBarcodeParser` decides poster or badge. Format for now: `OrderNumber_PosterNumber`, split at the first underscore (e.g. `006RSNA26_T5B-SPCA-9`). A poster scan is one line with no whitespace, both parts non-empty, and no `/`, `:` or `@` in either part; anything else is a badge.
+- `ScanReleaseController` holds the badge-then-poster state. A badge waits 60 seconds (`kBadgeTimeout`); a second badge replaces it. One poster scan releases every pending request with that poster number (when the scan carries an order number, a request with that order ID must also have that poster number; requests with a different order ID never match), each with its own record and the badge. A poster with no badge, a re-scan of a released poster, and a timed-out badge go to the needs-review list; so does a badge still waiting when Back Office closes.
+- PULL works with or without a badge. Without one, the record carries `kPullNoBadgeMessage` as its badge text. PULL also releases every other pending request with the same poster number. A PULL on a row that is no longer queued (a double tap, or a scan got there first) does nothing.
+- The Back Office app bar shows the needs-review count; tapping it opens `ReviewListScreen`.
+
 ## BLE Communication (Phase 5 - COMPLETE)
 
 BLE services are initialized via `BleInitializer` when user selects their role:
@@ -366,42 +394,52 @@ BLE services are initialized via `BleInitializer` when user selects their role:
 
 ```
 app/lib/
-├── main.dart                          # App entry point (✅ Hive initialization)
+├── main.dart                          # App entry point (Hive initialization)
 ├── models/
-│   ├── poster_request.dart            # PosterRequest data model (✅ Complete)
-│   ├── poster_request.g.dart          # Generated Hive adapters (✅ Complete)
-│   └── mock_data.dart                 # Mock data generator (✅ Complete)
+│   ├── poster_request.dart            # PosterRequest data model (Complete)
+│   ├── poster_request.g.dart          # Generated Hive adapters (Complete)
+│   ├── review_item.dart               # Needs-review item model (local only)
+│   ├── review_item.g.dart             # Generated Hive adapters
+│   └── mock_data.dart                 # Mock data generator (Complete)
 ├── theme/
-│   └── app_theme.dart                 # Theme configuration (✅ Complete)
+│   └── app_theme.dart                 # Theme configuration (Complete)
 ├── widgets/
-│   ├── status_badge.dart              # Status indicator widget (✅ Complete)
-│   ├── request_list_item.dart         # List item widget (✅ Complete)
-│   ├── search_bar_widget.dart         # Search input widget (✅ Complete)
-│   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (✅ Complete with customization)
-│   ├── sync_badge.dart                # Offline queue badge indicator (✅ Complete)
-│   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (✅ Complete)
+│   ├── status_badge.dart              # Status indicator widget (Complete)
+│   ├── request_list_item.dart         # List item widget (Complete)
+│   ├── search_bar_widget.dart         # Search input widget (Complete)
+│   ├── poster_entry_keypad.dart       # Custom keypad for poster number entry (Complete with customization)
+│   ├── sync_badge.dart                # Offline queue badge indicator (Complete)
+│   ├── review_count_badge.dart        # Needs-review count in the Back Office app bar
+│   ├── scan_outcome_snack_bar.dart    # Short SnackBar for each scan or PULL
+│   └── customize_keypad_dialog.dart   # Dialog for customizing A, B, C, D button labels (Complete)
 ├── providers/
-│   ├── theme_provider.dart            # Theme management (✅ Phase 3)
-│   ├── keypad_customization_provider.dart # A, B, C, D button customization (✅ Phase 6)
-│   ├── ble_connection_provider.dart   # BLE connection state (✅ Phase 4 - integrated with BLE)
-│   ├── front_desk_provider.dart       # Front Desk data & ops (✅ Phase 4 - BLE integrated)
-│   └── back_office_provider.dart      # Back Office data & ops (✅ Phase 4 - BLE integrated)
+│   ├── theme_provider.dart            # Theme management (Phase 3)
+│   ├── keypad_customization_provider.dart # A, B, C, D button customization (Phase 6)
+│   ├── ble_connection_provider.dart   # BLE connection state (Phase 4 - integrated with BLE)
+│   ├── front_desk_provider.dart       # Front Desk data & ops (Phase 4 - BLE integrated)
+│   └── back_office_provider.dart      # Back Office data & ops (Phase 4 - BLE integrated)
+├── scanner/
+│   ├── poster_barcode_parser.dart     # Poster barcode vs badge (OrderNumber_PosterNumber)
+│   ├── scan_keyboard_capture.dart     # HID scanner key events to scans (timing guard)
+│   ├── scan_release_controller.dart   # Badge-then-poster state, 60 s badge timeout
+│   └── scan_release_target.dart       # Interface BackOfficeProvider implements
 ├── screens/
-│   ├── role_selection_screen.dart     # Role selection (✅ Complete)
+│   ├── role_selection_screen.dart     # Role selection (Complete)
 │   ├── front_desk/
-│   │   ├── front_desk_home.dart       # Navigation wrapper (✅ Complete)
-│   │   ├── request_entry_screen.dart  # Request entry (✅ Complete with BLE)
-│   │   └── delivered_audit_screen.dart # Audit log (✅ Complete with BLE)
+│   │   ├── front_desk_home.dart       # Navigation wrapper (Complete)
+│   │   ├── request_entry_screen.dart  # Request entry (Complete with BLE)
+│   │   └── delivered_audit_screen.dart # Audit log (Complete with BLE)
 │   └── back_office/
-│       ├── back_office_home.dart      # Navigation wrapper (✅ Complete)
-│       ├── live_queue_screen.dart     # Live queue (✅ Complete with BLE)
-│       └── fulfilled_log_screen.dart  # Fulfilled log (✅ Complete with BLE)
+│       ├── back_office_home.dart      # Navigation wrapper (Complete)
+│       ├── live_queue_screen.dart     # Live queue, waiting-badge banner (Complete with BLE)
+│       ├── fulfilled_log_screen.dart  # Fulfilled log (Complete with BLE)
+│       └── review_list_screen.dart    # Needs-review list (view, delete, clear all)
 └── services/
-    ├── persistence_service.dart       # Hive storage (✅ Complete)
-    ├── ble_service.dart               # BLE GATT Client - Front Desk (✅ Phase 4)
-    ├── ble_server_service.dart        # BLE GATT Server - Back Office (✅ Phase 4)
-    ├── sync_service.dart              # Sync orchestration (✅ Phase 4)
-    └── ble_initializer.dart           # Role-based BLE setup (✅ Phase 4)
+    ├── persistence_service.dart       # Hive storage (Complete)
+    ├── ble_service.dart               # BLE GATT Client - Front Desk (Phase 4)
+    ├── ble_server_service.dart        # BLE GATT Server - Back Office (Phase 4)
+    ├── sync_service.dart              # Sync orchestration (Phase 4)
+    └── ble_initializer.dart           # Role-based BLE setup (Phase 4)
 ```
 
 ## Available Claude Code Agents
@@ -659,7 +697,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - **Use `flutter-ui-builder` agent for UI work**
 
 **Data Layer (Models & Serialization):** ✅ FULLY IMPLEMENTED
-- `PosterRequest` model complete with all 6 fields including `isSynced`
+- `PosterRequest` model complete with its 6 core fields plus 4 local-only release fields
 - Full JSON serialization (toJson/fromJson) implemented
 - Specialized BLE serialization methods (toRequestCharacteristicJson, toQueueStatusJson)
 - Hive type adapter annotations in place (requires code generation)
@@ -709,9 +747,17 @@ This project has specialized agents configured in `.claude/agents/` to help with
 ### Current Test Coverage
 
 **Implemented Tests:**
-- `test/widget_test.dart` - Single smoke test verifying app launches with role selection
+- `test/widget_test.dart` - Smoke test verifying app launches with role selection
+- `test/providers/back_office_provider_test.dart` - Back Office active queue persistence across restarts
+- `test/providers/release_path_test.dart` - Shared release step (PULL and scan), queue matching, earlier releases, needs-review list, badge text kept off BLE
+- `test/models/poster_request_test.dart` - Wire-format key sets, value semantics, Hive round trips (PosterRequest, ReviewItem)
+- `test/helpers/hive_test_helper.dart` - Hive in a temporary directory, with restart
+- `test/scanner/poster_barcode_parser_test.dart` - Poster barcode format and the badge guards
+- `test/scanner/scan_keyboard_capture_test.dart` - Scanner timing with timed key events
+- `test/scanner/scan_release_controller_test.dart` - Every badge-then-poster transition, PULL, and the 60 s timeout (fake_async)
+- `test/screens/back_office/back_office_scanning_test.dart` - Back Office widget tests: PULL, waiting banner, review count, review list
 
-**Test Coverage:** Minimal (~5%) - Only basic app initialization is tested
+**Test Coverage:** Low - models, Back Office provider, persistence and scanning; no BLE tests yet
 
 ### Critical Test Scenarios (To Be Implemented)
 
@@ -790,20 +836,6 @@ Poster Runner prioritizes **operational efficiency over aesthetic decoration**:
 /pm-dashboard               # Full project dashboard
 /pm-status                  # Project status summary
 /context-prime              # Load project context
-```
-
-**BEADS Commands:**
-```bash
-bd ready --limit 5          # Show available work
-bd blocked                  # Show blocked items
-bd create                   # Create new BEADS entry
-bd update <id>              # Update entry status/notes
-bd close <id>               # Close completed entry
-bd show <id>                # Show entry details
-bd dep <id> <dep-id>        # Add dependency
-bd stats                    # Show statistics
-bd list                     # List all entries
-bd sync                     # Sync with git
 ```
 
 ### Flutter Development

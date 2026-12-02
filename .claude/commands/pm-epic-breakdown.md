@@ -1,10 +1,10 @@
 ---
-description: Break down PRD/specs into epics and tasks, creating GitHub issues and BEADS entries
+description: Break down PRD/specs into epics and tasks, creating GitHub issues
 ---
 
 # Epic Breakdown - Automated Task Creation
 
-You are being asked to break down the project requirements into actionable epics and tasks.
+You are being asked to break down the project requirements into actionable epics and tasks. GitHub Issues is the only tracker.
 
 ## Your Task
 
@@ -24,47 +24,48 @@ You are being asked to break down the project requirements into actionable epics
    - Consider dependencies (e.g., "DB schema" must come before "API endpoints")
    - Include both backend and frontend work where applicable
 
-4. **Create GitHub issues:**
+4. **Make sure the labels exist:**
+   ```bash
+   gh label list
+   # Create any missing priority label, for example:
+   gh label create P1 --description "High priority" --color B60205
+   ```
+   Priority labels are `P0` (critical) to `P4` (backlog).
+
+5. **Create GitHub issues:**
    - For each epic, create a GitHub issue with label `epic`
-   - For each task, create a GitHub issue with label `task` and appropriate domain labels (backend, frontend, database, etc.)
-   - Include in each task issue:
+   - For each task, create a GitHub issue with labels `task`, a priority label (`P0`-`P4`), and appropriate domain labels
+   - Include in each task issue body:
      - Clear title: "Task: [specific action]"
      - Description of deliverables
-     - Reference to parent epic: "Part of #N (Epic: Name)"
-     - Dependencies: "Depends on #M" if applicable
-     - Priority level (P0-P4)
+     - Reference to parent epic: `Part of #N (Epic: Name)`
+     - Dependencies: one `Blocked by #M` line per dependency, if any
+   ```bash
+   gh issue create --title "Task: [specific action]" --label "task,P1" --body "[deliverables]
 
-5. **Create BEADS entries:**
-   - For each task, create a BEADS entry using `~/.local/bin/bd create`
-   - Include the GitHub issue number in the BEADS notes
-   - Set appropriate priority and labels
-
-6. **Set up dependencies:**
-   - Use `~/.local/bin/bd dep add` to link tasks that have dependencies
-   - Use type `blocks` for hard dependencies
+   Part of #N (Epic: Name)
+   Blocked by #M"
+   ```
+   - Create tasks in dependency order so the `Blocked by` numbers exist when you write them
    - Ensure no circular dependencies
 
-7. **Commit to git:**
+6. **Link tasks from the epic:**
+   - Edit each epic's body to list its tasks as a checklist (`- [ ] #2`, `- [ ] #3`, ...)
    ```bash
-   ~/.local/bin/bd sync
-   git add .beads/
-   git commit -m "chore: break down project into epics and tasks
+   gh issue edit <epic-number> --body "[epic description]
 
-   Created N epics:
-   - Epic #1: [name]
-   - Epic #2: [name]
-   ...
-
-   Created M tasks linked to epics"
-   git push
+   ## Tasks
+   - [ ] #2 Design authentication database schema
+   - [ ] #3 Implement user signup API endpoint"
    ```
 
-8. **Present the breakdown:**
+7. **Present the breakdown:**
    - Show a hierarchical view of epics and their tasks
-   - Include GitHub issue numbers
-   - Include BEADS IDs
-   - Highlight which tasks are ready to start (no blockers)
+   - Include GitHub issue numbers and priority labels
+   - Highlight which tasks are ready to start (no open blockers)
    - Ask user for approval or adjustments
+
+No git commit is needed: everything lives in GitHub Issues.
 
 ## Example Output Format
 
@@ -72,14 +73,14 @@ You are being asked to break down the project requirements into actionable epics
 Project Breakdown Complete!
 
 Epic #1: User Authentication System
-  ├─ #2: Task: Design authentication database schema (bd-a1b2) [P1, Ready]
-  ├─ #3: Task: Implement user signup API endpoint (bd-c3d4) [P1, Blocked by #2]
-  ├─ #4: Task: Implement user login API endpoint (bd-e5f6) [P1, Blocked by #2]
-  ├─ #5: Task: Implement password reset flow (bd-g7h8) [P2, Blocked by #2, #4]
-  └─ #6: Task: Create authentication UI components (bd-i9j0) [P2, Blocked by #3, #4, #5]
+  |- #2: Task: Design authentication database schema [P1, Ready]
+  |- #3: Task: Implement user signup API endpoint [P1, Blocked by #2]
+  |- #4: Task: Implement user login API endpoint [P1, Blocked by #2]
+  |- #5: Task: Implement password reset flow [P2, Blocked by #2, #4]
+  `- #6: Task: Create authentication UI components [P2, Blocked by #3, #4, #5]
 
 Epic #7: [Next Epic Name]
-  └─ ...
+  `- ...
 
 Ready to start:
 - Issue #2: Design authentication database schema (no blockers)
@@ -91,27 +92,10 @@ GitHub: https://github.com/[owner]/[repo]/issues
 ## Important Notes
 
 - ALWAYS create GitHub issues for BOTH epics and tasks (not just epics)
-- ALWAYS create corresponding BEADS entries for tracking
-- ALWAYS set up dependencies properly
-- ALWAYS commit BEADS state to git
-- Task issues should reference their parent epic: "Part of #N"
-- Include all necessary labels for filtering (epic, task, backend, frontend, etc.)
-- Priority: P0 (critical) → P4 (backlog)
+- ALWAYS record dependencies as `Blocked by #N` lines in the task body
+- Task issues should reference their parent epic: `Part of #N`
+- Include all necessary labels for filtering (epic, task, P0-P4, domain labels)
+- Priority: P0 (critical) to P4 (backlog)
 - Ask user before proceeding if the breakdown seems unclear
-
-## Git Commit Message Template
-
-```
-chore: break down [Epic Name] into tasks
-
-Created tasks:
-- #N: [task name] (bd-xxx)
-- #M: [task name] (bd-yyy)
-
-Dependencies:
-- #M depends on #N
-
-ref #[epic-number]
-```
 
 Now proceed with breaking down the project based on the PRD, TAD, and specs!

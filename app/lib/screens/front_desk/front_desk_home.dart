@@ -160,28 +160,34 @@ class _FrontDeskHomeState extends State<FrontDeskHome> {
       builder: (BuildContext context) {
         return AlertDialog(
           title: const Text('Choose Theme'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildThemeOption(
-                context,
-                themeProvider,
-                ThemeMode.light,
-                Icons.light_mode,
-              ),
-              _buildThemeOption(
-                context,
-                themeProvider,
-                ThemeMode.dark,
-                Icons.dark_mode,
-              ),
-              _buildThemeOption(
-                context,
-                themeProvider,
-                ThemeMode.system,
-                Icons.settings_suggest,
-              ),
-            ],
+          content: RadioGroup<ThemeMode>(
+            groupValue: themeProvider.themeMode,
+            onChanged: (ThemeMode? value) {
+              if (value != null) {
+                themeProvider.setThemeMode(value);
+                Navigator.of(context).pop();
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildThemeOption(
+                  themeProvider,
+                  ThemeMode.light,
+                  Icons.light_mode,
+                ),
+                _buildThemeOption(
+                  themeProvider,
+                  ThemeMode.dark,
+                  Icons.dark_mode,
+                ),
+                _buildThemeOption(
+                  themeProvider,
+                  ThemeMode.system,
+                  Icons.settings_suggest,
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -197,8 +203,9 @@ class _FrontDeskHomeState extends State<FrontDeskHome> {
   }
 
   /// Build individual theme option radio button
+  ///
+  /// Selection is handled by the enclosing [RadioGroup] in the theme dialog.
   Widget _buildThemeOption(
-    BuildContext context,
     ThemeProvider themeProvider,
     ThemeMode mode,
     IconData icon,
@@ -215,13 +222,6 @@ class _FrontDeskHomeState extends State<FrontDeskHome> {
         ],
       ),
       value: mode,
-      groupValue: themeProvider.themeMode,
-      onChanged: (ThemeMode? value) {
-        if (value != null) {
-          themeProvider.setThemeMode(value);
-          Navigator.of(context).pop();
-        }
-      },
       selected: isSelected,
     );
   }

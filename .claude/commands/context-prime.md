@@ -136,11 +136,10 @@ This command is called as part of the Session Start Protocol in CLAUDE.md:
 
 ```bash
 # Session start runs:
-export PATH="$PATH:/Users/joemc3/.local/bin"
 git pull --rebase
-~/.local/bin/bd sync
-~/.local/bin/bd ready --limit 5
-/context:prime  # ← This command
+# Ready work: open, unassigned task issues, ordered by priority label (P0-P4)
+gh issue list --state open --label task --search "no:assignee" --json number,title,labels
+/context-prime  # <- This command
 # Then ask: "Which issue would you like to work on?"
 ```
 

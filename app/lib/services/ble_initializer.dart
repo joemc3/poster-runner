@@ -145,6 +145,9 @@ class BleInitializer {
       backOfficeProvider.onQueueChanged = (queue) {
         bleServerService.fullQueueProvider = queue;
       };
+      // Serve a restored queue and fulfilled log on Characteristic C at once,
+      // before anything changes
+      bleServerService.fullQueueProvider = backOfficeProvider.getFullQueueState();
 
       // Wire up providers
       bleConnectionProvider.setSyncService(syncService);

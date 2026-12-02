@@ -130,3 +130,8 @@ UI_IMPLEMENTATION.md
 !**/ios/**/default.mode2v3
 !**/ios/**/default.pbxuser
 !**/ios/**/default.perspectivev3
+
+# Beads (retired 2026-12-02): local tracker files stay on disk, out of git.
+# The owner's beads.jsonl stays visible until he decides what to do with it.
+.beads/*
+!.beads/beads.jsonl

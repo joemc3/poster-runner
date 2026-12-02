@@ -4,7 +4,7 @@ description: Create a new task issue (discovered during development)
 
 # Create New Task
 
-Create a new task that was discovered during development work.
+Create a new task that was discovered during development work. GitHub Issues is the only tracker.
 
 ## Usage
 
@@ -26,14 +26,14 @@ The user will provide:
 2. **Create GitHub issue:**
    ```bash
    gh issue create \
-     --label "task,[other-labels]" \
+     --label "task,P[0-4],[other-labels]" \
      --title "Task: [description]" \
      --body "Brief description of the task.
 
-   **Part of:** #[epic-number] (Epic: [name])
-   **Discovered during:** #[current-issue] (if applicable)
+   Part of #[epic-number] (Epic: [name])
+   Discovered during: #[current-issue] (if applicable)
+   Blocked by #[N] (one line per dependency, if any)
    **Type:** [task/bug/enhancement]
-   **Priority:** P[0-4]
 
    **Deliverables:**
    - [What needs to be done]
@@ -42,44 +42,29 @@ The user will provide:
    **Context:**
    [Why this task is needed, what problem it solves]"
    ```
+   Create the priority label first if it does not exist (`gh label create P2 --color FBCA04`).
 
-3. **Create BEADS entry:**
-   ```bash
-   ~/.local/bin/bd create "[description]" \
-     -t [task/bug] \
-     -p [0-4] \
-     -l "[labels]" \
-     --notes "GitHub issue #[number]. Discovered during [context]."
-   ```
+3. **Link dependencies (if applicable):**
+   - **If the new task blocks current work:** add a `Blocked by #[new-number]` line to the current issue's body and label it `blocked`:
+     ```bash
+     BODY=$(mktemp)
+     gh issue view [current-issue] --json body --jq .body > "$BODY"
+     printf '\nBlocked by #[new-number]\n' >> "$BODY"
+     gh issue edit [current-issue] --body-file "$BODY" --add-label blocked
+     ```
+   - **If discovered during current work:** the `Discovered during: #[current-issue]` line in the new issue is the link. Also comment on the current issue:
+     ```bash
+     gh issue comment [current-issue] --body "Discovered new task: #[new-number] [description]"
+     ```
+   - **If it belongs to an epic:** add `- [ ] #[new-number]` to the epic's task checklist with `gh issue edit [epic-number] --body-file ...`.
 
-4. **Link dependencies (if applicable):**
-   ```bash
-   # If this blocks current work
-   ~/.local/bin/bd dep add [current-beads-id] [new-beads-id] --type blocks
-
-   # If discovered during current work
-   ~/.local/bin/bd dep add [new-beads-id] [current-beads-id] --type discovered-from
-   ```
-
-5. **Sync to git:**
-   ```bash
-   ~/.local/bin/bd sync
-   git add .beads/
-   git commit -m "chore: add task - [description]
-
-   Created #[number]: [description]
-   Discovered during: #[current-issue]
-
-   fixes bd-[id]"
-   git push
-   ```
-
-6. **Report back:**
+4. **Report back:**
    - Show the created issue number
-   - Show the BEADS ID
    - Show the GitHub URL
    - Indicate if it blocks current work
    - Suggest next action (continue current work, or switch to new task if blocker)
+
+No git commit is needed: everything lives in GitHub Issues.
 
 ## Example Usage
 
@@ -87,19 +72,17 @@ The user will provide:
 
 **You create:**
 - GitHub Issue #7: "Task: Add input validation to signup form"
-- BEADS entry: bd-k1l2
 - Link to epic #1
-- Priority P1
-- Labels: task, frontend, validation
+- Priority label P1
+- Labels: task, P1, frontend, validation
 
 **Output:**
 ```
-✓ Created new task:
+Created new task:
   GitHub: #7 - Task: Add input validation to signup form
-  BEADS: bd-k1l2
   Epic: #1 (User Authentication System)
   Priority: P1
-  Labels: task, frontend, validation
+  Labels: task, P1, frontend, validation
 
   URL: https://github.com/[owner]/[repo]/issues/7
 
@@ -123,14 +106,14 @@ This task is now tracked and ready to be worked on.
 ## Dependency Scenarios
 
 1. **Discovered during current work** (not blocking):
-   - Create task
-   - Link as `discovered-from` current issue
+   - Create task with a `Discovered during: #N` line
+   - Comment on the current issue
    - Continue current work
    - New task available for later
 
 2. **Blocker for current work**:
    - Create task
-   - Link as `blocks` current issue
+   - Add `Blocked by #[new]` to the current issue and label it `blocked`
    - Ask user if they want to:
      a) Switch to new task first (unblock current)
      b) Mark current task as blocked, work on something else
@@ -138,8 +121,8 @@ This task is now tracked and ready to be worked on.
 
 3. **Related to epic but independent**:
    - Create task
-   - Reference parent epic
-   - No dependency links
-   - Available in ready queue
+   - Reference parent epic with `Part of #N`
+   - No `Blocked by` lines
+   - Shows up in ready work (open, unassigned, by priority)
 
 Now create the task based on the user's request!

@@ -4,18 +4,18 @@ description: Sync current progress to GitHub issue (posts status update comment)
 
 # Sync Progress to GitHub
 
-Post a progress update comment to the GitHub issue you're working on.
+Post a progress update comment to the GitHub issue you're working on. GitHub Issues is the only tracker; the comment is the progress record.
 
 ## Usage
 
-User provides: Issue number (e.g., `/pm:issue-sync 2`)
+User provides: Issue number (e.g., `/pm-issue-sync 2`)
 
 ## Your Task
 
 1. **Gather current state:**
    ```bash
-   # Get BEADS status
-   ~/.local/bin/bd show <beads-id>
+   # Get the issue, its labels and earlier progress comments
+   gh issue view <number> --json title,state,labels,assignees,body,comments
 
    # Get recent commits on current branch
    git log --oneline -5
@@ -36,7 +36,7 @@ User provides: Issue number (e.g., `/pm:issue-sync 2`)
 3. **Check for discovered issues:**
    ```bash
    # Check if any new tasks were created during this work
-   ~/.local/bin/bd list --status pending | grep "discovered-from.*<current-beads-id>"
+   gh issue list --state open --search "\"Discovered during: #<number>\" in:body" --json number,title
    ```
 
 4. **Generate progress summary:**
@@ -74,25 +74,19 @@ User provides: Issue number (e.g., `/pm:issue-sync 2`)
    [List any new tasks created: \"Created #N: description\" or \"None\"]
 
    ---
-   🤖 Claude Code Agent | Branch: \`$(git branch --show-current)\`"
+   Claude Code Agent | Branch: \`$(git branch --show-current)\`"
    ```
 
-6. **Update BEADS notes:**
+6. **Update status labels if the state changed:**
    ```bash
-   ~/.local/bin/bd update <beads-id> --notes "Synced to GitHub. Progress: [summary]. Last sync: $(date)"
+   # Became blocked
+   gh issue edit <number> --add-label blocked
+   # Unblocked again
+   gh issue edit <number> --remove-label blocked
    ```
+   If blocked by another issue, also add a `Blocked by #N` line to this issue's body.
 
-7. **Sync BEADS to git:**
-   ```bash
-   ~/.local/bin/bd sync
-   git add .beads/
-   git commit -m "chore: sync progress on issue #<number>
-
-   ref bd-<id>"
-   git push
-   ```
-
-8. **Confirm to user:**
+7. **Confirm to user:**
    - Show that sync was successful
    - Display the comment that was posted
    - Show GitHub issue URL
@@ -100,7 +94,7 @@ User provides: Issue number (e.g., `/pm:issue-sync 2`)
 ## Example Output
 
 ```
-✓ Synced progress to GitHub Issue #2
+Synced progress to GitHub Issue #2
 
 Posted comment:
 ---
@@ -143,17 +137,17 @@ GitHub: https://github.com/owner/repo/issues/2#issuecomment-xxxxx
 ## When to Sync
 
 Sync progress when:
-- ✅ Completing a significant milestone (e.g., finished one deliverable of several)
-- ✅ Before taking a break or ending session
-- ✅ After discovering new tasks or blockers
-- ✅ When making important technical decisions
-- ✅ Every 1-2 hours for long-running work
-- ✅ When user explicitly asks
+- Completing a significant milestone (e.g., finished one deliverable of several)
+- Before taking a break or ending session
+- After discovering new tasks or blockers
+- When making important technical decisions
+- Every 1-2 hours for long-running work
+- When user explicitly asks
 
 Don't sync:
-- ❌ After every tiny change
-- ❌ Multiple times with no real progress
-- ❌ For minor typo fixes or formatting
+- After every tiny change
+- Multiple times with no real progress
+- For minor typo fixes or formatting
 
 ## Smart Summaries
 
@@ -190,7 +184,7 @@ Made some changes to the database stuff. Still working on it.
 Blocked on database driver installation issue.
 
 ## Blockers/Issues
-❌ PostgreSQL driver failing to install on M1 Mac
+PostgreSQL driver failing to install on M1 Mac
 Created #15: Fix PostgreSQL driver installation on M1
 Need to resolve before continuing.
 

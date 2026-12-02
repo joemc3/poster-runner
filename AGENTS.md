@@ -5,8 +5,8 @@
 **Poster Runner** is a cross-platform Flutter application for offline communication between Front Desk and Back Office staff using Bluetooth Low Energy (BLE). Key architecture:
 
 - **Two roles:** Front Desk (BLE Client) submits requests, Back Office (BLE Server) fulfills them
-- **Data model:** `PosterRequest` with 6 fields including `isSynced` for offline tracking
-- **Persistence:** Hive local database with 3 boxes (fulfilled_requests, submitted_requests, delivered_audit)
+- **Data model:** `PosterRequest` with 6 core fields including `isSynced` for offline tracking, plus 4 local-only release fields; `ReviewItem` for problem scans
+- **Persistence:** Hive local database with 4 request boxes (active_queue, fulfilled_requests, submitted_requests, delivered_audit) and a needs_review box
 - **State management:** Provider pattern with 4 providers (Theme, BLE Connection, Front Desk, Back Office)
 - **Current status:** UI complete, persistence working, BLE fully working (bidirectional sync operational)
 
@@ -19,6 +19,9 @@
 - `timestampSent` (DateTime): When submitted
 - `timestampPulled` (DateTime?): When fulfilled
 - `isSynced` (bool): Whether transmitted via BLE
+- `releasedToBadge`, `orderId`, `posterTitle` (String?), `source` (RequestSource?: frontDesk, scan): local only, never sent over BLE
+
+**Hive type IDs:** 0 PosterRequest, 1 RequestStatus, 2 ReviewItem, 3 ReviewKind, 4 RequestSource
 
 **Key Methods:**
 - `toJson()`/`fromJson()`: Full serialization
@@ -63,7 +66,8 @@
 app/lib/
 ├── models/           # Data models and serialization (PosterRequest, RequestStatus)
 ├── providers/        # Provider state management (4 providers)
-├── screens/          # UI screens organized by role (front_desk/, back_office/)
+├── scanner/          # Barcode scanning: parser, key capture, badge-then-poster controller
+├── screens/          # UI screens organized by role (front_desk/, back_office/ incl. review list)
 ├── widgets/          # Reusable UI components
 ├── services/         # Business logic (persistence, BLE, sync)
 └── theme/           # App theming and styling
