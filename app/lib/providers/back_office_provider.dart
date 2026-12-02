@@ -15,10 +15,15 @@ import '../services/sync_service.dart';
 ///
 /// Data Flow:
 /// 1. Provider receives requests via BLE Request Characteristic (A) from SyncService
-/// 2. Provider adds requests to active queue
+/// 2. Provider saves each request to Hive (active_queue box), then adds it to the
+///    in-memory active queue
 /// 3. User pulls request via Live Queue screen
-/// 4. Provider marks as fulfilled and saves to Hive (fulfilled_requests box)
+/// 4. Provider marks as fulfilled, saves to Hive (fulfilled_requests box), and
+///    removes it from the active_queue box
 /// 5. Provider transmits status update via BLE Queue Status Characteristic (B) using SyncService
+///
+/// The active queue is loaded from the active_queue box when the provider starts,
+/// so it survives a Back Office restart.
 ///
 /// Usage:
 /// ```dart
@@ -37,6 +42,9 @@ class BackOfficeProvider extends ChangeNotifier {
 
   // BLE sync service (set when role is selected)
   SyncService? _syncService;
+
+  // Listener on the fulfilled_requests box, kept so dispose can remove it
+  ValueListenable<Box<PosterRequest>>? _fulfilledListenable;
 
   BackOfficeProvider(this._persistenceService) {
     _initializeListeners();
@@ -76,20 +84,23 @@ class BackOfficeProvider extends ChangeNotifier {
   /// Initialize Hive box listeners for real-time updates
   void _initializeListeners() {
     // Listen to fulfilled_requests box changes
-    Hive.box<PosterRequest>('fulfilled_requests').listenable().addListener(() {
-      _notifyQueueChanged();
-      notifyListeners();
-    });
+    _fulfilledListenable = Hive.box<PosterRequest>('fulfilled_requests').listenable();
+    _fulfilledListenable!.addListener(_onFulfilledBoxChanged);
+  }
+
+  /// React to changes in the fulfilled_requests box
+  void _onFulfilledBoxChanged() {
+    _notifyQueueChanged();
+    notifyListeners();
   }
 
   /// Load initial queue data
   ///
-  /// Phase 4+: Queue is populated via BLE from Front Desk
-  /// No mock data - starts empty and receives real requests via BLE
+  /// Restores the active queue from the active_queue Hive box, sorted by
+  /// timestampSent (oldest first). New requests are added via BLE.
   void _loadInitialQueue() {
-    // Start with empty queue
-    // Requests will be added via BLE when Front Desk sends them
-    _activeQueue = [];
+    _activeQueue = _persistenceService.getAllQueuedRequests();
+    _sortQueue();
     _isInitialized = true;
     _notifyQueueChanged();
     notifyListeners();
@@ -98,9 +109,11 @@ class BackOfficeProvider extends ChangeNotifier {
   /// Handle incoming request from BLE
   ///
   /// Called when Front Desk sends Request Characteristic (A) message.
-  /// Adds the request to the active queue in chronological order.
+  /// Saves the request to the active_queue box first (write-immediately), then
+  /// adds it to the in-memory active queue in chronological order.
   ///
-  /// Phase 4 TODO: Wire up to BLE service Request Characteristic (A)
+  /// Note: the BLE write itself is acknowledged earlier, by BleServerService,
+  /// before the buffered payload is parsed and reaches this method.
   Future<void> handleIncomingRequest(Map<String, dynamic> bleMessage) async {
     try {
       // Parse BLE message
@@ -116,11 +129,12 @@ class BackOfficeProvider extends ChangeNotifier {
         return;
       }
 
-      // Add to active queue
-      _activeQueue.add(request);
+      // Persist before showing (write-immediately pattern)
+      await _persistenceService.saveQueuedRequest(request);
 
-      // Sort by timestampSent (chronological, oldest first)
-      _activeQueue.sort((a, b) => a.timestampSent.compareTo(b.timestampSent));
+      // Add to active queue, sorted by timestampSent (chronological, oldest first)
+      _activeQueue.add(request);
+      _sortQueue();
 
       _notifyQueueChanged();
       notifyListeners();
@@ -146,11 +160,16 @@ class BackOfficeProvider extends ChangeNotifier {
       // Save to persistent storage (write-immediately pattern)
       await _persistenceService.saveFulfilledRequest(fulfilledRequest);
 
+      // The fulfilled record is safe, so drop the request from the stored queue
+      await _persistenceService.removeQueuedRequest(request.uniqueId);
+
       // Transmit status update to Front Desk via BLE (if connected)
       if (_syncService != null) {
         final success = await _syncService!.sendStatusUpdate(fulfilledRequest);
         if (!success) {
-          debugPrint('[Back Office Provider] BLE transmission failed - status update queued for sync');
+          debugPrint(
+            '[Back Office Provider] BLE transmission failed - status update queued for sync',
+          );
           // Status update is already saved with isSynced: false, so it will be synced later
         }
       } else {
@@ -177,10 +196,7 @@ class BackOfficeProvider extends ChangeNotifier {
   /// Returns all requests (active and fulfilled) for reconciliation.
   List<PosterRequest> getFullQueueState() {
     // Combine active queue and fulfilled log
-    final allRequests = [
-      ..._activeQueue,
-      ...getFulfilledRequests(),
-    ];
+    final allRequests = [..._activeQueue, ...getFulfilledRequests()];
 
     return allRequests;
   }
@@ -219,26 +235,34 @@ class BackOfficeProvider extends ChangeNotifier {
 
   /// Add a request to the queue manually (for testing)
   ///
-  /// This is a development/testing method
-  void addRequestToQueue(PosterRequest request) {
+  /// This is a development/testing method. Keeps the active_queue box in step.
+  Future<void> addRequestToQueue(PosterRequest request) async {
+    await _persistenceService.saveQueuedRequest(request);
+    _activeQueue.removeWhere((r) => r.uniqueId == request.uniqueId);
     _activeQueue.add(request);
-    _activeQueue.sort((a, b) => a.timestampSent.compareTo(b.timestampSent));
+    _sortQueue();
     _notifyQueueChanged();
     notifyListeners();
   }
 
   /// Remove a request from the queue manually (for testing)
   ///
-  /// This is a development/testing method
-  void removeRequestFromQueue(String uniqueId) {
+  /// This is a development/testing method. Keeps the active_queue box in step.
+  Future<void> removeRequestFromQueue(String uniqueId) async {
+    await _persistenceService.removeQueuedRequest(uniqueId);
     _activeQueue.removeWhere((r) => r.uniqueId == uniqueId);
     _notifyQueueChanged();
     notifyListeners();
   }
 
+  /// Sort the active queue by timestampSent (chronological, oldest first)
+  void _sortQueue() {
+    _activeQueue.sort((a, b) => a.timestampSent.compareTo(b.timestampSent));
+  }
+
   @override
   void dispose() {
-    // Clean up listeners if needed
+    _fulfilledListenable?.removeListener(_onFulfilledBoxChanged);
     super.dispose();
   }
 }

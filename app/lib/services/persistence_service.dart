@@ -16,7 +16,8 @@ import '../models/poster_request.dart';
 /// - Offline-first: No network/BLE required for data operations
 ///
 /// **Box Structure (Back Office):**
-/// - Box name: 'fulfilled_requests'
+/// - Box name: 'active_queue' - Requests received from Front Desk, not yet fulfilled
+/// - Box name: 'fulfilled_requests' - Fulfilled requests
 /// - Key: PosterRequest.uniqueId (String)
 /// - Value: PosterRequest object
 ///
@@ -27,12 +28,14 @@ import '../models/poster_request.dart';
 /// - Value: PosterRequest object
 class PersistenceService {
   // Back Office boxes
+  static const String _activeQueueBoxName = 'active_queue';
   static const String _fulfilledBoxName = 'fulfilled_requests';
 
   // Front Desk boxes
   static const String _submittedBoxName = 'submitted_requests';
   static const String _deliveredAuditBoxName = 'delivered_audit';
 
+  Box<PosterRequest>? _activeQueueBox;
   Box<PosterRequest>? _fulfilledBox;
   Box<PosterRequest>? _submittedBox;
   Box<PosterRequest>? _deliveredAuditBox;
@@ -61,6 +64,7 @@ class PersistenceService {
     }
 
     // Open boxes (both Back Office and Front Desk)
+    _activeQueueBox = await Hive.openBox<PosterRequest>(_activeQueueBoxName);
     _fulfilledBox = await Hive.openBox<PosterRequest>(_fulfilledBoxName);
     _submittedBox = await Hive.openBox<PosterRequest>(_submittedBoxName);
     _deliveredAuditBox = await Hive.openBox<PosterRequest>(_deliveredAuditBoxName);
@@ -237,13 +241,111 @@ class PersistenceService {
   /// Should be called when the app is shutting down.
   /// Not typically needed as Hive auto-closes on app termination.
   Future<void> dispose() async {
+    await _activeQueueBox?.close();
     await _fulfilledBox?.close();
     await _submittedBox?.close();
     await _deliveredAuditBox?.close();
   }
 
   /// Check if service is initialized
-  bool get isInitialized => _fulfilledBox != null && _submittedBox != null && _deliveredAuditBox != null;
+  bool get isInitialized =>
+      _activeQueueBox != null &&
+      _fulfilledBox != null &&
+      _submittedBox != null &&
+      _deliveredAuditBox != null;
+
+  // ============================================================================
+  // BACK OFFICE ACTIVE QUEUE METHODS
+  // ============================================================================
+
+  /// Save a queued request to the active queue (Back Office)
+  ///
+  /// Stores a request received from Front Desk that has not been fulfilled yet,
+  /// so the queue survives a Back Office restart. Uses the request's uniqueId
+  /// as the key; overwrites if a request with the same uniqueId already exists.
+  ///
+  /// **Write-Immediately Pattern:**
+  /// Called before the request is added to the in-memory queue or shown.
+  ///
+  /// **Example:**
+  /// ```dart
+  /// await persistenceService.saveQueuedRequest(request);
+  /// ```
+  Future<void> saveQueuedRequest(PosterRequest request) async {
+    if (_activeQueueBox == null) {
+      throw StateError('PersistenceService not initialized. Call initialize() first.');
+    }
+
+    await _activeQueueBox!.put(request.uniqueId, request);
+  }
+
+  /// Retrieve all queued requests (Back Office)
+  ///
+  /// List is unordered - caller should sort as needed (by timestampSent for the queue).
+  ///
+  /// **Example:**
+  /// ```dart
+  /// final queue = persistenceService.getAllQueuedRequests();
+  /// queue.sort((a, b) => a.timestampSent.compareTo(b.timestampSent));
+  /// ```
+  List<PosterRequest> getAllQueuedRequests() {
+    if (_activeQueueBox == null) {
+      throw StateError('PersistenceService not initialized. Call initialize() first.');
+    }
+
+    return _activeQueueBox!.values.toList();
+  }
+
+  /// Retrieve a specific queued request by uniqueId (Back Office)
+  ///
+  /// Returns null if not found.
+  ///
+  /// **Example:**
+  /// ```dart
+  /// final request = persistenceService.getQueuedRequest('uuid-123');
+  /// ```
+  PosterRequest? getQueuedRequest(String uniqueId) {
+    if (_activeQueueBox == null) {
+      throw StateError('PersistenceService not initialized. Call initialize() first.');
+    }
+
+    return _activeQueueBox!.get(uniqueId);
+  }
+
+  /// Remove a queued request by uniqueId (Back Office)
+  ///
+  /// Called once the request has been fulfilled and its fulfilled record saved.
+  /// Returns true if the request was found and removed, false otherwise.
+  ///
+  /// **Example:**
+  /// ```dart
+  /// await persistenceService.removeQueuedRequest('uuid-123');
+  /// ```
+  Future<bool> removeQueuedRequest(String uniqueId) async {
+    if (_activeQueueBox == null) {
+      throw StateError('PersistenceService not initialized. Call initialize() first.');
+    }
+
+    if (_activeQueueBox!.containsKey(uniqueId)) {
+      await _activeQueueBox!.delete(uniqueId);
+      return true;
+    }
+    return false;
+  }
+
+  /// Get count of queued requests (Back Office)
+  ///
+  /// **Example:**
+  /// ```dart
+  /// final count = persistenceService.getQueuedCount();
+  /// ```
+  int getQueuedCount() {
+    if (_activeQueueBox == null) {
+      throw StateError('PersistenceService not initialized. Call initialize() first.');
+    }
+
+    return _activeQueueBox!.length;
+  }
 
   // ============================================================================
   // FRONT DESK METHODS
@@ -435,7 +537,9 @@ class PersistenceService {
 
     // Validate request is fulfilled
     if (request.status != RequestStatus.fulfilled) {
-      throw ArgumentError('Can only save fulfilled requests to audit. Status: ${request.status.name}');
+      throw ArgumentError(
+        'Can only save fulfilled requests to audit. Status: ${request.status.name}',
+      );
     }
 
     // Write to Hive (this is atomic and crash-safe)

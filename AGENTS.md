@@ -6,7 +6,7 @@
 
 - **Two roles:** Front Desk (BLE Client) submits requests, Back Office (BLE Server) fulfills them
 - **Data model:** `PosterRequest` with 6 fields including `isSynced` for offline tracking
-- **Persistence:** Hive local database with 3 boxes (fulfilled_requests, submitted_requests, delivered_audit)
+- **Persistence:** Hive local database with 4 request boxes (active_queue, fulfilled_requests, submitted_requests, delivered_audit)
 - **State management:** Provider pattern with 4 providers (Theme, BLE Connection, Front Desk, Back Office)
 - **Current status:** UI complete, persistence working, BLE fully working (bidirectional sync operational)
 

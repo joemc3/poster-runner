@@ -90,6 +90,7 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 ### Hive Boxes
 - **submitted_requests** - Front Desk submitted requests
 - **delivered_audit** - Front Desk delivered audit (synced from Back Office)
+- **active_queue** - Back Office queue of received, not yet fulfilled requests (survives restart)
 - **fulfilled_requests** - Back Office fulfilled requests
 - **app_preferences** - Theme and app settings
 
@@ -111,7 +112,7 @@ Poster Runner is a Flutter-based cross-platform mobile application implementing 
 ### Back Office: Fulfill Request
 1. User marks fulfilled → BackOfficeProvider
 2. Update request: `status: fulfilled`, `timestampPulled: now`, `isSynced: false`
-3. Persist to `fulfilled_requests` box
+3. Persist to `fulfilled_requests` box, then remove from `active_queue` box
 4. Transmit via BLE Queue Status Characteristic
 5. On success: Update `isSynced: true`
 

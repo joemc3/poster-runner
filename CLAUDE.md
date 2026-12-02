@@ -265,6 +265,7 @@ The entire application revolves around a single data structure: `PosterRequest` 
 **Technology:** Hive (local NoSQL database)
 
 **Hive Boxes:**
+- `active_queue` - Back Office queue of received, not yet fulfilled requests (survives restart)
 - `fulfilled_requests` - Back Office fulfilled requests
 - `submitted_requests` - Front Desk submitted requests
 - `delivered_audit` - Front Desk delivered audit (synced from Back Office)
