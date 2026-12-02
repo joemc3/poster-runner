@@ -270,9 +270,11 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
    - Badge text, order ID and title are never sent.
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
-   - Back Office → Front Desk
-   - Read operation; a long value is read in parts, and `_handleReadRequest` returns the part from the requested offset. A read at offset 0 snapshots the encoded list for that device, and its later offsets are served from that snapshot (`LongReadSnapshots`), so a change mid-read cannot tear the value; the snapshot is dropped on disconnect. A read past the end gets an empty success (`ble_peripheral` 2.4.0 ignores `status` on read replies and turns a null result into a `0x00` success)
-   - Payload: Full array of all requests. A list over 512 bytes (the ATT maximum attribute length) cannot be read whole; paging is not built
+   - Back Office → Front Desk, read in pages (`lib/services/full_queue_pages.dart`); properties Write (with response) and Read
+   - Page request (Front Desk writes): `{"after": "<uniqueId>"}`, an empty string for the first page, then the last uniqueId received. The Back Office keeps it as that device's cursor; a read with no request gets the first page. Handled at once, not through the one-second write buffer of A
+   - Page (Front Desk reads): `{"items": [[uniqueId, posterNumber, timestampSent, timestampPulled or null, status], ...], "more": true|false}`. Records are every active and fulfilled request, one per uniqueId (fulfilled wins), in uniqueId order (plain string compare), as many as fit the device's page budget (its reported payload limit, 182 when none, at most 509), always at least one. At MTU 185 that is one realistic record per page; at 512, three or four
+   - The Front Desk repeats request and read until `"more": false`; a page with no items that says more, or a uniqueId not past the one before it, fails the read. A failed read fails Step 3 and saves nothing
+   - A page longer than one read response is read in parts: a read at offset 0 snapshots the page for that device (`LongReadSnapshots`), later offsets are served from it (`BleServerService.readResultAtOffset`). Cursor and snapshot are dropped on disconnect. A read past the end gets an empty success (`ble_peripheral` 2.4.0 ignores `status` on read replies and turns a null result into a `0x00` success)
 
 ### Persistence Strategy
 
@@ -447,6 +449,7 @@ app/lib/
     ├── persistence_service.dart       # Hive storage (Complete)
     ├── ble_service.dart               # BLE GATT Client - Front Desk (Phase 4)
     ├── ble_server_service.dart        # BLE GATT Server - Back Office (Phase 4)
+    ├── full_queue_pages.dart          # Characteristic C paged read, both ends (no plugin code)
     ├── sync_service.dart              # Sync orchestration (Phase 4)
     └── ble_initializer.dart           # Role-based BLE setup (Phase 4)
 ```
@@ -764,11 +767,14 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/scanner/poster_barcode_parser_test.dart` - Poster barcode format and the badge guards
 - `test/scanner/scan_keyboard_capture_test.dart` - Scanner timing with timed key events
 - `test/scanner/scan_release_controller_test.dart` - Every badge-then-poster transition, PULL, and the 60 s timeout (fake_async)
+- `test/services/full_queue_pages_test.dart` - Characteristic C paging: page budget, request and page format, cursors per device, dedupe, 550 records read whole at MTU 185, 512 and 23 through a stand-in radio, a drop mid-read, short lists, loop guards
+- `test/providers/full_queue_paged_sync_test.dart` - Paged read with real Back Office and Front Desk providers: releases between pages, a drop mid-read through SyncService (nothing saved), handshake order
+- `test/helpers/full_queue_radio.dart` - Stand-in radio (ATT read and Read Blob at a given MTU) and realistic record factory
 - `test/screens/back_office/back_office_scanning_test.dart` - Back Office widget tests: PULL, waiting banner, review count, review list
 - `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text
 - `test/screens/back_office/fulfilled_log_search_test.dart` - Delivered log search fields and the Clear All confirmation text
 - `test/screens/back_office/delivered_log_screen_test.dart` - Delivered log widget tests: recipient lines, search by badge, Clear All emptying the log and the review count
-- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, and Characteristic C reads at an offset from a per-device snapshot
+- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, and Characteristic C reads at an offset from a per-device snapshot (page requests and pages are in full_queue_pages_test.dart)
 - `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 
 **Test Coverage:** Low - models, Back Office provider, persistence, scanning, Front Desk status updates and the status payload size; no tests against a BLE device yet

@@ -3,40 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:ble_peripheral/ble_peripheral.dart';
 import '../models/poster_request.dart';
-
-/// Per-device snapshots of a long Characteristic C value
-///
-/// A client reads a value longer than its MTU allows as a series of reads at
-/// growing offsets. If the queue changed between two of those reads and each
-/// were encoded afresh, the client would join parts of two different values.
-/// So a read at offset 0 encodes the value and keeps those bytes for that
-/// device, and its later reads (offset above 0) are served from them.
-class LongReadSnapshots {
-  final Map<String, Uint8List> _byDevice = <String, Uint8List>{};
-
-  /// The bytes a read by [deviceId] at [offset] is served from
-  ///
-  /// At offset 0, [encode] is called and its bytes become the device's
-  /// snapshot. At a later offset, the device's snapshot is returned; if it has
-  /// none (the offset-0 read was missed), [encode] is called and not kept.
-  Uint8List bytesFor(String deviceId, int offset, Uint8List Function() encode) {
-    if (offset == 0) {
-      final Uint8List bytes = encode();
-      _byDevice[deviceId] = bytes;
-      return bytes;
-    }
-    return _byDevice[deviceId] ?? encode();
-  }
-
-  /// Whether [deviceId] has a snapshot
-  bool hasSnapshot(String deviceId) => _byDevice.containsKey(deviceId);
-
-  /// Forget the snapshot of [deviceId] (it disconnected)
-  void drop(String deviceId) => _byDevice.remove(deviceId);
-
-  /// Forget every snapshot
-  void clear() => _byDevice.clear();
-}
+import 'full_queue_pages.dart';
 
 /// BLE Server Service (Back Office GATT Server)
 ///
@@ -67,15 +34,20 @@ class BleServerService {
   final Map<String, List<int>> _writeBuffers = {};
   final Map<String, Timer> _writeTimers = {};
 
-  // Full queue data provider (called when Front Desk reads Characteristic C)
+  // Full queue data provider (served in pages when Front Desk reads Characteristic C)
   set fullQueueProvider(List<PosterRequest> queue) {
     _cachedQueue = queue;
   }
 
   List<PosterRequest> _cachedQueue = [];
 
-  // Characteristic C bytes per device, taken at offset 0 of each long read.
-  final LongReadSnapshots _longReads = LongReadSnapshots();
+  // Characteristic C paged read: each device's page request (cursor) and the
+  // page it last read at offset 0. The page budget per device comes from its
+  // reported payload limit (see pageBudget).
+  late final FullQueuePageServer _fullQueuePages = FullQueuePageServer(
+    records: () => _cachedQueue,
+    budgetFor: (String deviceId) => pageBudget(_payloadLimits[deviceId]),
+  );
 
   // Largest Characteristic B payload each client can take, in bytes, by device.
   // Filled from the plugin's MTU reports; a device's entry is removed when it
@@ -164,9 +136,11 @@ class BleServerService {
   static Uint8List _encode(Map<String, dynamic> json) =>
       Uint8List.fromList(utf8.encode(jsonEncode(json)));
 
-  /// The part of a long Characteristic C value a read at [offset] returns
+  /// The part of a long Characteristic C value (one page) a read at [offset] returns
   ///
-  /// A client reads a value longer than its MTU allows with Read Blob requests,
+  /// A page is sized to fit one read response (see pageBudget), so this
+  /// normally serves offset 0 only. A client reads a value longer than its MTU
+  /// allows with Read Blob requests,
   /// each at a growing offset, and ble_peripheral passes our value through as
   /// is. So the reply is [data] from [offset] on, with the offset set. An offset
   /// equal to the length gives an empty value (the end). An offset beyond the
@@ -177,11 +151,8 @@ class BleServerService {
   /// [0x00] success (lib/src/pigeon/ble_callback_handler.dart, onReadRequest),
   /// so neither an error status nor null would reach the client as a failure.
   static ReadRequestResult readResultAtOffset(Uint8List data, int offset) {
-    if (offset < 0 || offset > data.length) {
-      return ReadRequestResult(value: Uint8List(0), offset: offset, status: 0);
-    }
     return ReadRequestResult(
-      value: data.sublist(offset), // a copy, not a view, for the platform channel
+      value: bytesFromOffset(data, offset), // a copy, not a view, for the platform channel
       offset: offset,
       status: 0, // Success
     );
@@ -258,14 +229,17 @@ class BleServerService {
                       ],
                     ),
           
-                    // Characteristic C: Full Queue Sync (Front Desk reads full state)
+                    // Characteristic C: Full Queue Sync (Front Desk writes a page
+                    // request, then reads that page of the full state)
                     BleCharacteristic(
                       uuid: fullQueueSyncCharacteristicUuid,
                       properties: [
                         CharacteristicProperties.read.index,
+                        CharacteristicProperties.write.index, // Write With Response
                       ],
                       permissions: [
                         AttributePermissions.readable.index,
+                        AttributePermissions.writeable.index,
                       ],
                     ),        ],
       );
@@ -384,10 +358,10 @@ class BleServerService {
       // next one reports its own. Without a usable device id, forget them all.
       if (deviceId.isEmpty) {
         _payloadLimits.clear();
-        _longReads.clear();
+        _fullQueuePages.clear();
       } else {
         _payloadLimits.remove(deviceId);
-        _longReads.drop(deviceId);
+        _fullQueuePages.drop(deviceId);
       }
     }
     onClientConnectionChanged?.call(connected);
@@ -444,9 +418,10 @@ class BleServerService {
   ///
   /// Note: This callback must be synchronous. For async operations, cache the data beforehand.
   ///
-  /// A read at offset 0 snapshots the encoded queue for the device; its later
-  /// reads are served from that snapshot ([LongReadSnapshots]). A read past
-  /// the end gets an empty success; see [readResultAtOffset].
+  /// Each read returns the page after the device's last page request
+  /// ([FullQueuePageServer]). A read at offset 0 snapshots the page for the
+  /// device; its later reads are served from that snapshot. A read past the
+  /// end gets an empty success; see [readResultAtOffset].
   ReadRequestResult? _handleReadRequest(
       String deviceId, String characteristicId, int offset, Uint8List? value) {
     debugPrint('[BLE Server] Read request from $deviceId: char=$characteristicId, offset=$offset');
@@ -454,17 +429,18 @@ class BleServerService {
     // Only handle reads for Full Queue Sync Characteristic (C)
     if (sameUuid(characteristicId, fullQueueSyncCharacteristicUuid)) {
       try {
-        final Uint8List data = _longReads.bytesFor(deviceId, offset, _encodeFullQueue);
+        final Uint8List page = _fullQueuePages.pageFor(deviceId, offset);
 
         debugPrint(
-          '[BLE Server] Full queue sync read - ${data.length} bytes, returning from offset '
-          '$offset${offset == 0 ? ' (new snapshot, ${_cachedQueue.length} items)' : ''}',
+          '[BLE Server] Full queue page read after "${_fullQueuePages.cursorOf(deviceId) ?? ''}" '
+          '- ${page.length} bytes, returning from offset $offset'
+          '${offset == 0 ? ' (new snapshot, ${_cachedQueue.length} records in the list)' : ''}',
         );
 
-        if (offset < 0 || offset > data.length) {
+        if (offset < 0 || offset > page.length) {
           debugPrint('[BLE Server] Read offset $offset is past the end; answering with an empty value');
         }
-        return readResultAtOffset(data, offset);
+        return readResultAtOffset(page, offset);
       } catch (e) {
         debugPrint('[BLE Server] Failed to handle read request: $e');
         return ReadRequestResult(
@@ -484,7 +460,11 @@ class BleServerService {
 
   /// Handle write requests from Front Desk
   ///
-  /// Used for Request Characteristic (A)
+  /// Used for Request Characteristic (A), buffered for a second to join
+  /// fragments, and for page requests on Full Queue Sync (C), handled at once:
+  /// a page request is under 50 bytes, one write at the MTUs the app meets
+  /// (185 and up), and must be stored before the read that follows it. A page
+  /// request at an offset above 0 (a long write) is refused.
   WriteRequestResult? _handleWriteRequest(
       String deviceId, String characteristicId, int offset, Uint8List? value) {
     if (value == null) {
@@ -522,16 +502,22 @@ class BleServerService {
       );
     }
 
+    // Page request for Full Queue Sync Characteristic (C)
+    if (sameUuid(characteristicId, fullQueueSyncCharacteristicUuid)) {
+      if (offset != 0 || !_fullQueuePages.handleWrite(deviceId, value)) {
+        debugPrint('[BLE Server] Malformed page request from $deviceId at offset $offset; cursor unchanged');
+        return WriteRequestResult(status: 1); // Error
+      }
+      debugPrint('[BLE Server] Page request from $deviceId: after "${_fullQueuePages.cursorOf(deviceId)}"');
+      return WriteRequestResult(status: 0); // Success
+    }
+
     // Unknown characteristic
     debugPrint('[BLE Server] Unknown write request for characteristic: $characteristicId');
     return WriteRequestResult(
       status: 1, // Error
     );
   }
-
-  /// The full queue as Characteristic C bytes (a JSON array, UTF-8)
-  Uint8List _encodeFullQueue() =>
-      Uint8List.fromList(utf8.encode(jsonEncode(_cachedQueue.map((r) => r.toJson()).toList())));
 
   /// Process the write buffer for a device
   void _processWriteBuffer(String deviceId) {

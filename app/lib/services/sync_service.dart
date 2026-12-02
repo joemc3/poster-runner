@@ -17,7 +17,7 @@ import 'persistence_service.dart';
 /// Three-Step Handshake:
 /// 1. Front Desk pushes all unsynced requests (Client → Server)
 /// 2. Back Office pushes all unsynced status updates (Server → Client)
-/// 3. Front Desk reads full queue state for reconciliation (Client reads from Server)
+/// 3. Front Desk reads full queue state for reconciliation, in pages (Client reads from Server)
 ///
 /// See: docs/specs/Synchronization Protocol and Error Handling.md
 class SyncService {
@@ -338,7 +338,9 @@ class SyncService {
 
   /// Read full queue state from Back Office and reconcile
   ///
-  /// Overwrites local delivered audit with authoritative state from Back Office
+  /// The read is paged (BleService.readFullQueueSync); it returns only when
+  /// every page has arrived and throws otherwise, so a drop part-way saves
+  /// nothing and Step 3 fails. Saves the fulfilled records by uniqueId.
   Future<bool> _readFullQueueSync() async {
     if (_frontDeskProvider == null || _bleService == null) {
       debugPrint('[Sync Service] No Front Desk provider or BLE service available');

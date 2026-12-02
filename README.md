@@ -79,7 +79,7 @@ Poster Runner uses device-to-device Bluetooth Low Energy communication to:
 
 - **Server/Client Roles**: Back Office as authoritative server, Front Desk as client
 - **Acknowledged Transactions**: Write-with-response and indication patterns ensure reliability
-- **Full Queue Sync**: Reconciliation mechanism for complete state recovery
+- **Full Queue Sync**: Reconciliation mechanism for complete state recovery, read in pages so a list of any length arrives whole
 
 ### Cross-Platform Support
 

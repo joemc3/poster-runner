@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import 'package:flutter/foundation.dart';
 import '../models/poster_request.dart';
+import 'full_queue_pages.dart';
 
 /// BLE Service UUIDs
 ///
@@ -22,7 +23,7 @@ class BleUuids {
       Uuid.parse('0000A002-0000-1000-8000-00805F9B34FB');
 
   /// Full Queue Sync Characteristic (C): Back Office ↔ Front Desk
-  /// Read operation for full state synchronization
+  /// Paged read for full state synchronization: write a page request, read the page
   static final Uuid fullQueueSyncCharacteristicUuid =
       Uuid.parse('0000A003-0000-1000-8000-00805F9B34FB');
 }
@@ -184,27 +185,6 @@ class BleService {
     final jsonString = jsonEncode(payload);
     debugPrint('[BLE Service] Would send status update: $jsonString');
     throw UnimplementedError('GATT Server Indicate not yet implemented');
-  }
-
-  /// Provide full queue data for sync
-  ///
-  /// Used when Front Desk reads Full Queue Sync Characteristic (C)
-  ///
-  /// Returns: List of all PosterRequest objects
-  Future<List<int>> provideFullQueueSync(List<PosterRequest> allRequests) async {
-    if (_role != DeviceRole.backOffice) {
-      throw StateError('Only Back Office can provide full queue sync');
-    }
-
-    // Convert all requests to JSON array
-    final jsonArray = allRequests.map((r) => r.toJson()).toList();
-    final jsonString = jsonEncode(jsonArray);
-    final bytes = utf8.encode(jsonString);
-
-    debugPrint(
-        '[BLE Service] Providing full queue sync: ${allRequests.length} requests, ${bytes.length} bytes');
-
-    return bytes;
   }
 
   // ============================================================================
@@ -443,7 +423,10 @@ class BleService {
 
   /// Read full queue state from Back Office
   ///
-  /// Uses Full Queue Sync Characteristic (C) for reconciliation
+  /// Uses Full Queue Sync Characteristic (C) for reconciliation, in pages
+  /// ([readAllPages]): write the page request with response, read the page,
+  /// until a page says there is no more. Throws if any write, read or page
+  /// fails, so nothing from a partial read is used.
   ///
   /// Returns: List of all PosterRequest objects from Back Office
   Future<List<PosterRequest>> readFullQueueSync() async {
@@ -464,18 +447,17 @@ class BleService {
     );
 
     try {
-      final data = await _ble.readCharacteristic(characteristic);
-      final jsonString = utf8.decode(data);
-      final jsonArray = jsonDecode(jsonString) as List<dynamic>;
+      int pages = 0;
+      final requests = await readAllPages(
+        write: (List<int> bytes) =>
+            _ble.writeCharacteristicWithResponse(characteristic, value: bytes),
+        read: () {
+          pages++;
+          return _ble.readCharacteristic(characteristic);
+        },
+      );
 
-      final requests = jsonArray
-          .map((json) => PosterRequest.fromJsonSynced(
-                json as Map<String, dynamic>,
-                isSynced: true,
-              ))
-          .toList();
-
-      debugPrint('[BLE Service] Read full queue sync: ${requests.length} requests');
+      debugPrint('[BLE Service] Read full queue sync: ${requests.length} requests in $pages pages');
 
       return requests;
     } catch (e) {

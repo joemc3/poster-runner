@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:app/models/poster_request.dart';
 import 'package:app/services/ble_server_service.dart';
+import 'package:app/services/full_queue_pages.dart';
 
 /// Payload limit at the 512-byte MTU the Front Desk requests (512 minus 3).
 const int fullMtuLimit = 509;

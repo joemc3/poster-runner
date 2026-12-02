@@ -5,6 +5,7 @@ import 'package:hive/hive.dart';
 
 import 'package:app/models/poster_request.dart';
 import 'package:app/models/review_item.dart';
+import 'package:app/services/full_queue_pages.dart';
 
 import '../helpers/hive_test_helper.dart';
 
@@ -122,6 +123,67 @@ void main() {
           expect(encoded, isNot(contains('"$key"')), reason: '${entry.key} has $key');
         }
       }
+    });
+
+    test('no Characteristic C page or page request carries badge text, order ID, title or source',
+        () {
+      final List<PosterRequest> records = <PosterRequest>[
+        fullRecord().copyWith(
+          uniqueId: '3f2b8c1e-9d4a-4f6b-a2e7-5c0d18b9e4f3',
+          releasedToBadge: vCardBadge,
+          orderId: '006RSNA26',
+          posterTitle: 'Graphene at scale',
+        ),
+        fullRecord().copyWith(
+          uniqueId: '7a1c0e52-3b8d-4e9f-9c21-d04f6a8b2e17',
+          status: RequestStatus.pending,
+          releasedToBadge: vCardBadge,
+          orderId: '006RSNA26',
+          posterTitle: 'Graphene at scale',
+          source: RequestSource.frontDesk,
+        ),
+      ];
+      final Map<String, List<int>> payloads = <String, List<int>>{
+        'first page': encodePage(records, '', kDefaultPageBudget),
+        'page after the first record': encodePage(records, records.first.uniqueId, kMaxPageBudget),
+        'whole list on one page': encodePage(records, '', kMaxPageBudget),
+        'first page request': encodePageRequest(''),
+        'next page request': encodePageRequest(records.first.uniqueId),
+      };
+      for (final MapEntry<String, List<int>> entry in payloads.entries) {
+        final String encoded = utf8.decode(entry.value);
+        for (final String local in <String>[
+          'Lovelace',
+          'VCARD',
+          'ada@example.org',
+          '006RSNA26',
+          'Graphene at scale',
+          '"scan"',
+          '"frontDesk"',
+          'releasedToBadge',
+          'orderId',
+          'posterTitle',
+          'source',
+          'isSynced',
+        ]) {
+          expect(encoded, isNot(contains(local)), reason: '${entry.key} has $local');
+        }
+      }
+      // Each page item is exactly the five wire fields.
+      final List<dynamic> items =
+          (jsonDecode(utf8.decode(encodePage(records, '', kMaxPageBudget))) as Map<String, dynamic>)['items']
+              as List<dynamic>;
+      expect(items, hasLength(2));
+      for (final dynamic item in items) {
+        expect(item, hasLength(5));
+      }
+      expect(items.first, <Object?>[
+        '3f2b8c1e-9d4a-4f6b-a2e7-5c0d18b9e4f3',
+        'A457',
+        DateTime.utc(2026, 12, 2, 9).toIso8601String(),
+        DateTime.utc(2026, 12, 2, 9, 30).toIso8601String(),
+        'fulfilled',
+      ]);
     });
   });
 

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:app/models/poster_request.dart';
 import 'package:app/providers/front_desk_provider.dart';
 import 'package:app/services/ble_server_service.dart';
+import 'package:app/services/full_queue_pages.dart';
 import 'package:app/services/sync_service.dart';
 
 import '../helpers/hive_test_helper.dart';
@@ -36,17 +37,16 @@ PosterRequest backOfficeRelease(String uniqueId, {String posterNumber = 'T5B-SPC
 Map<String, dynamic> overTheWire(Map<String, dynamic> payload) =>
     jsonDecode(jsonEncode(payload)) as Map<String, dynamic>;
 
-/// What the Front Desk decodes from a Characteristic C read (see BleService.readFullQueueSync).
-List<PosterRequest> fullSyncRead(List<PosterRequest> backOfficeRecords) {
-  final List<dynamic> decoded =
-      jsonDecode(jsonEncode(backOfficeRecords.map((PosterRequest r) => r.toJson()).toList()))
-          as List<dynamic>;
-  return decoded
-      .map(
-        (dynamic json) =>
-            PosterRequest.fromJsonSynced(json as Map<String, dynamic>, isSynced: true),
-      )
-      .toList();
+/// What the Front Desk decodes from a Characteristic C paged read (see BleService.readFullQueueSync).
+Future<List<PosterRequest>> fullSyncRead(List<PosterRequest> backOfficeRecords) {
+  final FullQueuePageServer server = FullQueuePageServer(
+    records: () => backOfficeRecords,
+    budgetFor: (_) => kDefaultPageBudget,
+  );
+  return readAllPages(
+    write: (List<int> bytes) async => server.handleWrite('front-desk', bytes),
+    read: () async => server.handleRead('front-desk', 0),
+  );
 }
 
 void main() {
@@ -255,7 +255,7 @@ void main() {
       await provider.handleStatusUpdate(overTheWire(release.toQueueStatusJson()));
       final int saved = await SyncService.reconcileDeliveredAudit(
         hive.persistenceService,
-        fullSyncRead(<PosterRequest>[release]),
+        await fullSyncRead(<PosterRequest>[release]),
       );
 
       expect(saved, 1);
@@ -277,7 +277,7 @@ void main() {
 
       final int saved = await SyncService.reconcileDeliveredAudit(
         hive.persistenceService,
-        fullSyncRead(<PosterRequest>[release, queued]),
+        await fullSyncRead(<PosterRequest>[release, queued]),
       );
       await provider.handleStatusUpdate(overTheWire(release.toQueueStatusJson()));
 
