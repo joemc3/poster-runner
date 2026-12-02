@@ -1,8 +1,8 @@
 # Plan: Scan to Release
 
-**Status:** Stages 0 to 2 built (work order poster-runner-2026-12-02-01). Written 2026-12-01 in a research session; re-read against the code and corrected on 2026-12-02 (see "Corrections after re-reading the code").
-**Branch:** `feature/scan-to-release`
-**This file is temporary.** Before the pull request merges, fold the decisions into the specs in `docs/specs/` and delete this file.
+**Status:** Stages 0 to 2 built (work order poster-runner-2026-12-02-01, pull request #50, merged). Stage 3 being built (work order poster-runner-2026-12-02-02). Written 2026-12-01 in a research session; re-read against the code and corrected on 2026-12-02 (see "Corrections after re-reading the code" and "Corrections for Stage 3").
+**Branch:** `feature/scan-to-release` (Stages 0 to 2), `feature/scan-to-release-stage-3` (Stage 3)
+**This file is temporary.** It stays until the hardware checklist below has been run on real devices, because that checklist is the work still open; then the decisions are folded into the specs in `docs/specs/` and this file is deleted. (Corrected 2026-12-02: it first said to delete it before the Stages 0 to 2 pull request merged, which would have dropped the checklist.)
 
 ## Goal
 
@@ -33,13 +33,17 @@ Everything else stays: Front Desk, Back Office, the BLE protocol, the queue orde
 
 ## Decisions (settled 2026-12-02)
 
-The hub settled these as this plan recommended; the owner was asked on 2026-12-02 and started the work without changing them. Each can be undone in code.
+The hub settled these as this plan recommended; the owner was asked on 2026-12-02 and started the work without changing them. Each can be undone in code. Decisions 6 to 8 were added for Stage 3 by the hub in work order poster-runner-2026-12-02-02.
 
 1. **PULL button:** kept, as the fallback for a poster barcode that will not scan. PULL works without a badge (owner, 2026-12-02): with no badge waiting it releases and records the fixed text "Released by PULL, no badge scan" (`kPullNoBadgeMessage`) in place of a badge; with a badge waiting it records that badge and clears it.
 2. **Poster scanned again after release:** goes on the review list, showing the earlier release time and badge. No second release.
 3. **Badge timeout:** 60 seconds, held in one named constant. A timed-out badge returns the scanner to idle and adds a review item.
 4. **Duplicate poster numbers in the queue:** one scan (or PULL) releases all pending requests with that poster number, each with its own record and the same badge text (owner, 2026-12-02; this replaced "match the oldest"). Match on order ID wherever a queued request has one; a queued request with a different order ID is never matched. "Already released" applies only when no pending request matches.
 5. **Poster barcode format:** `OrderNumber_PosterNumber`, split at the first underscore (owner, 2026-12-02). Example from an RSNA label: `006RSNA26_T5B-SPCA-9` is order number `006RSNA26` and poster number `T5B-SPCA-9`; everything after the first underscore is the poster number. No title in this format. A poster scan is one line with no whitespace, both parts non-empty, and no `/`, `:` or `@` in either part; everything else is a badge. The format lives in one parser class so it can change.
+
+6. **Clear All also clears the review list** (hub, 2026-12-02). Clear All wipes the fulfilled records, so a review item that points at an earlier release would point at nothing. The confirmation dialog says that both the delivered records and the review list are cleared.
+7. **Badge text stays on the Back Office** (hub, 2026-12-02). The status update on Characteristic B gains the poster number and the time sent, nothing else. Badge text, order number and title are not sent over Bluetooth (a badge can be a full vCard, and the Characteristic C read is already near its size limit). The Front Desk audit shows the poster as delivered; who received it is read on the Back Office.
+8. **Both devices run the same build** (hub, 2026-12-02). A status update without the new fields (an older Back Office) is handled as it is today and does not crash; nothing more is owed to mixed versions.
 
 ## Corrections after re-reading the code (2026-12-02)
 
@@ -55,6 +59,16 @@ Re-read against commit `98aa5fd`. The line references in the stages below were c
 8. **Scanner timing is testable without a scanner.** The capture logic is a plain class fed `KeyEvent`s with their `timeStamp`, so tests use timed key events. Starting threshold: at most 50 ms between characters, at least 3 characters, ended by Enter.
 9. **Matching order for a poster scan.** A pending request (by order ID when it has one, else poster number, oldest first) is released first; only if none is pending does an earlier release make it a review item; otherwise it is released as a new `source: scan` record.
 10. **Hive test setup.** Tests open Hive in a temporary directory (`Hive.init`), not `Hive.initFlutter`, which needs platform channels.
+
+## Corrections for Stage 3 (re-read against `7457295`, 2026-12-02)
+
+1. **Line references moved.** `handleStatusUpdate` is `front_desk_provider.dart:174-208` (unknown request dropped at :185-188, still right); `toQueueStatusJson` is now `poster_request.dart:224-230` (the plan said :179-185); the full-sync step is `sync_service.dart:342-372` (still right); the Delivered log search is `fulfilled_log_screen.dart:41-56` (still right) and its Clear All dialog is :66-108; `clearAllFulfilledRequests` is `back_office_provider.dart:442-453` (the plan said :195-205).
+2. **The payload grows more than the plan said.** A realistic status update (36-character uniqueId, a 10-character poster number such as `T5B-SPCA-9`, local ISO 8601 timestamps with microseconds) is 119 bytes today and about 192 bytes with `posterNumber` and `timestampSent`, not 120 growing to 160. That fits the 509 bytes of the 512-byte MTU the Front Desk requests, but an indication cannot be split, and an Apple central chooses its own MTU (`requestMtu` cannot raise it there); one at 185 leaves 182 bytes. A cut payload fails to parse on the Front Desk, which would also lose live updates for requests it did send. So the Back Office records the limit `ble_peripheral` reports for the connected client (`setMtuChangeCallback`: the ATT MTU on Android, `maximumUpdateValueLength` on Apple) and, when the full payload does not fit, sends the short form of today (`uniqueId`, `status`, `timestampPulled`), which the Front Desk handles as before (decision 8); a release it never sent then arrives through the Characteristic C read on the next reconnect, as in Stages 0 to 2. When no limit has been reported, the full payload is sent. Lead's choice; added to the hardware checklist.
+3. **Characteristic C does not change in Stage 3.** Decision 7 keeps `toJson` as it is, so the long-read and offset check that correction 2 above moved to Stage 3 has nothing to ride on. `BleServerService._handleReadRequest` (`ble_server_service.dart:250`) ignores `offset` and returns the whole list on every read; whether `ble_peripheral` slices a long read itself cannot be known without a device. Moved to the hardware checklist, not changed blind.
+4. **Both paths key on `uniqueId`.** The full-sync step saves each fulfilled item with `saveToDeliveredAudit`, which is `put(uniqueId, ...)`; the live path does the same. So a release arriving live and again through Characteristic C leaves one record. The record the Front Desk creates for a release it never sent takes `uniqueId`, `posterNumber`, `timestampSent`, `status` and `timestampPulled` from the payload, `isSynced: true`, and no local fields. When `timestampSent` is missing or unreadable but `posterNumber` is present, `timestampPulled` stands in for it.
+5. **What is dropped.** A status update for an unknown request with no poster number (an older Back Office), or with a status other than fulfilled, is dropped with a debug line and no error; `saveToDeliveredAudit` would throw on a status other than fulfilled.
+6. **The Front Desk audit screen follows the box.** `FrontDeskProvider` listens to the `delivered_audit` box (`front_desk_provider.dart:68`), so saving the record before `notifyListeners` is enough for "saved before shown".
+7. **Behaviour changes to existing tests.** `test/models/poster_request_test.dart` "toQueueStatusJson keeps exactly its keys" changes from three keys to five. No other existing test asserts what Stage 3 changes; `release_path_test.dart` calls `clearAllFulfilledRequests` but asserts only the active queue.
 
 ## Stages
 
@@ -90,16 +104,19 @@ Without this stage, every scan after a Back Office restart becomes a "not in que
 
 ### Stage 3: Front Desk and the Delivered log
 
+Corrected 2026-12-02 against `7457295` (see "Corrections for Stage 3").
+
 - **Front Desk, released posters it never sent:**
-  - Today `handleStatusUpdate` (`front_desk_provider.dart:174-208`) drops a status update for an unknown uniqueId (:185-188). The B payload has no `posterNumber` (`poster_request.dart:179-185`).
-  - Add `posterNumber` and `timestampSent` to `toQueueStatusJson`, which adds about 40 bytes to a payload of about 120. Then create the delivered-audit record when the original request is missing.
-  - The full-sync handshake (`sync_service.dart:342-372`) already saves unknown fulfilled items, so the two paths agree.
+  - Today `handleStatusUpdate` (`front_desk_provider.dart:174-208`) drops a status update for an unknown uniqueId (:185-188). The B payload has no `posterNumber` (`poster_request.dart:224-230`).
+  - Add `posterNumber` and `timestampSent` to `toQueueStatusJson` (decision 7), which takes a realistic payload from 119 to about 192 bytes. Then create the delivered-audit record when the original request is missing, saved before the screen is notified. A known request behaves as before; an unknown one without a poster number is dropped without an error (decision 8).
+  - The Back Office sends the short form of today when the client's reported limit is too small for the full payload (Stage 3 correction 2).
+  - The full-sync handshake (`sync_service.dart:342-372`) already saves unknown fulfilled items, keyed on uniqueId like the live path, so the two paths agree and a release arriving twice is one record.
   - Update the BLE GATT Architecture Design and the Data Structure Specification.
 - **Delivered log:**
-  - Show the recipient (badge text, shortened) and the title.
-  - Extend search (`fulfilled_log_screen.dart:41-56`) to badge text, title and order ID.
+  - Show the recipient (badge text shortened to one line, or `kPullNoBadgeMessage`) and the title where known; a long or multi-line badge must not break the row.
+  - Extend search (`fulfilled_log_screen.dart:41-56`) to badge text, title and order ID, case-insensitively, as well as the poster number.
 - Interim (Stages 0-2): scan-only release records (source: scan) are in the Characteristic C list, so Front Desk adds them to its Delivered Audit after a reconnect, while it still ignores their live status updates on B. Stage 3 makes the live path match.
-- **Clear All** (`back_office_provider.dart:195-205`) wipes fulfilled records, which also wipes "already released" detection. Decide whether Clear All also clears the review list, and say so in the confirmation dialog.
+- **Clear All** (`back_office_provider.dart:442-453`, dialog at `fulfilled_log_screen.dart:66-108`) wipes fulfilled records, which also wipes "already released" detection. Decided (decision 6): it also clears the review list, the review count returns to zero, and the confirmation dialog says both are cleared.
 
 ### Later, not in this plan
 
@@ -121,6 +138,8 @@ Run these on a real device early. They are where the unknowns are.
 - [ ] Multi-line badges (vCard): newlines arrive as Enter; confirm the capture keeps them as one scan, and tune the Enter hold (maxInterKeyGap) on the real scanner.
 - [ ] Back Office app in the background: the scans are lost. Confirm, and tell staff.
 - [ ] Scanner settings to use: Enter suffix, and keyboard language matching the host.
+- [ ] Status update size (Stage 3): note the Front Desk log line "MTU negotiated" and the limit the Back Office records for the client; a scan-only release on the Back Office shows on the Front Desk's delivered audit without a reconnect. If the Back Office logs that it sent the short form, the release only reaches the Front Desk on the next reconnect.
+- [ ] Characteristic C long read: with enough delivered records to pass the MTU, the Front Desk reads the whole list after a reconnect (`_handleReadRequest` ignores `offset`; confirm `ble_peripheral` slices long reads, or fix it).
 
 ## Testing
 
