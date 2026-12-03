@@ -776,7 +776,8 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text
 - `test/screens/back_office/fulfilled_log_search_test.dart` - Delivered log search fields and the Clear All confirmation text
 - `test/screens/back_office/delivered_log_screen_test.dart` - Delivered log widget tests: recipient lines, search by badge, Clear All emptying the log and the review count
-- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, and the per-device Characteristic C read snapshot (page requests, pages and reads at an offset are in full_queue_pages_test.dart)
+- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, the per-device Characteristic C read snapshot (page requests, pages and reads at an offset are in full_queue_pages_test.dart), and "advertising already started" taken as advertising (the plugin stood in for)
+- `test/providers/refused_status_updates_test.dart` - Releases made while status updates were refused reach the Front Desk at the next reconnect (Step 2 push, or the Step 3 paged read)
 - `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 
 **Test Coverage:** Low - models, Back Office provider, persistence, scanning, Front Desk status updates and the status payload size; no tests against a BLE device yet
@@ -829,6 +830,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 6. **Service Discovery Timing:** Must wait 2+ seconds after connection before subscribing to characteristics
 7. **CCCD Auto-Added:** ble_peripheral automatically adds CCCD descriptors for notify/indicate properties
 8. **Payload Buffering:** BLE server buffers writes with 1-second timer to handle fragmented messages
+9. **Advertising Already Started:** the native peripheral outlives a hot restart, and a second start fails with "Advertising has already started." (Android: "Already started"). `BleServerService` then asks the platform (`BlePeripheral.isAdvertising`) and counts as advertising if it says so. Only a failed start asks (Android's answer is a cached flag), and an answer that arrives after a newer report or a stop is ignored
 
 ## Design Philosophy
 
