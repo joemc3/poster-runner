@@ -81,10 +81,11 @@ void main() {
     await tester.pump();
   }
 
-  /// Deliver [text] as scanner key events (10 ms apart, then Enter) through
-  /// HardwareKeyboard, where BackOfficeHome's capture listens.
-  void scanKeys(String text) {
-    Duration at = const Duration(seconds: 100);
+  /// Deliver [text] as scanner key events (10 ms apart from [start], then
+  /// Enter) through HardwareKeyboard, where BackOfficeHome's capture listens.
+  /// Returns the Enter's timestamp.
+  Duration scanKeys(String text, {Duration start = const Duration(seconds: 100)}) {
+    Duration at = start;
     for (final int rune in text.runes) {
       HardwareKeyboard.instance.handleKeyEvent(
         KeyDownEvent(
@@ -118,6 +119,7 @@ void main() {
         timeStamp: at + const Duration(milliseconds: 2),
       ),
     );
+    return at;
   }
 
   testWidgets('PULL with no badge releases with the fixed message', (WidgetTester tester) async {
@@ -166,6 +168,41 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });
     expect(backOffice.reviewItems.single.kind, ReviewKind.badgeTimedOut);
+  });
+
+  testWidgets('a badge and a poster typed in one stream release the poster to that badge', (
+    WidgetTester tester,
+  ) async {
+    // On 2026-12-02 an Eyoyo over Bluetooth sent a poster scan straight after a
+    // badge, the poster's first key within the Enter hold, and both were taken
+    // as one two-line badge.
+    const String badge = '100001\$RSNA1226\$Ada\$Lovelace\$Example Co';
+    await tester.runAsync(
+      () => backOffice.addRequestToQueue(
+        PosterRequest(
+          uniqueId: 'id-a102',
+          posterNumber: 'A102',
+          timestampSent: DateTime.utc(2026, 12, 2, 15, 9),
+          status: RequestStatus.sent,
+          isSynced: true,
+          source: RequestSource.frontDesk,
+        ),
+      ),
+    );
+    await pumpBackOffice(tester);
+
+    await tester.runAsync(() async {
+      final Duration enterAt = scanKeys(badge);
+      scanKeys('006RSNA26_A102', start: enterAt + const Duration(milliseconds: 100));
+      await Future<void>.delayed(kScanMaxInterKeyGap * (kScanEnterHoldSlack + 1));
+    });
+    await settleIo(tester);
+
+    expect(backOffice.activeQueue, isEmpty);
+    final PosterRequest? stored = hive.persistenceService.getFulfilledRequest('id-a102');
+    expect(stored?.releasedToBadge, badge);
+    expect(stored?.orderId, '006RSNA26');
+    expect(backOffice.reviewItems, isEmpty);
   });
 
   testWidgets('a poster scanned without a badge shows in the review count', (

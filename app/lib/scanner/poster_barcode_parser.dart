@@ -2,6 +2,7 @@
 library;
 
 import '../providers/back_office_provider.dart';
+import 'scan_keyboard_capture.dart';
 
 /// What a poster barcode carries
 class PosterBarcode {
@@ -57,6 +58,46 @@ class PosterBarcodeParser {
 
   /// Parse [raw]; returns the poster details, or null when the scan is a badge
   static PosterBarcode? parse(String raw) => _parseOrderUnderscorePoster(raw);
+
+  /// Split [raw] into separate scans at every line that is a poster barcode
+  ///
+  /// A scanner over Bluetooth types slowly (about 100 ms a key), so a runner
+  /// who scans the poster before the badge has finished typing sends both in
+  /// one stream: the poster's first key then arrives within the Enter hold and
+  /// joins the badge as a second line. A poster barcode is one line, and no
+  /// line of a multi-line badge (a vCard line has a `:`, a folded line starts
+  /// with a space) parses as one, so each poster line is its own scan, and the
+  /// lines between are joined back into one badge. A scan with no poster line,
+  /// or one line only, is returned whole.
+  static List<String> splitAtPosterLines(String raw) {
+    final List<String> lines = raw.split('\n');
+    if (lines.length < 2) {
+      return <String>[raw];
+    }
+    final List<String> scans = <String>[];
+    final List<String> badgeLines = <String>[];
+    void flushBadge() {
+      final String badge = badgeLines.join('\n');
+      badgeLines.clear();
+      // A blank or too-short piece is not a scan (the capture's own rule)
+      if (badge.trim().length >= kScanMinLength) {
+        scans.add(badge);
+      }
+    }
+
+    for (final String line in lines) {
+      // parse trims, so a line with space around it (a folded vCard line) is
+      // checked as it is: it stays part of the badge
+      if (line == line.trim() && parse(line) != null) {
+        flushBadge();
+        scans.add(line);
+      } else {
+        badgeLines.add(line);
+      }
+    }
+    flushBadge();
+    return scans;
+  }
 
   static PosterBarcode? _parseOrderUnderscorePoster(String raw) {
     final String text = raw.trim();
