@@ -88,6 +88,9 @@ class BleServerService {
   /// Whether any client is subscribed to Queue Status (B)
   bool get hasStatusSubscriber => _statusSubscribers.isNotEmpty;
 
+  // Devices already logged as writing without a subscription to B (once each)
+  final Set<String> _loggedUnsubscribedWriters = <String>{};
+
   // Buffer for reassembling fragmented write requests
   final Map<String, List<int>> _writeBuffers = {};
   final Map<String, Timer> _writeTimers = {};
@@ -212,8 +215,10 @@ class BleServerService {
       BlePeripheral.setConnectionStateChangeCallback(handleConnectionStateChange);
       BlePeripheral.setReadRequestCallback(_handleReadRequest);
       BlePeripheral.setWriteRequestCallback(_handleWriteRequest);
-      BlePeripheral.setMtuChangeCallback(_handleMtuChange);
+      BlePeripheral.setMtuChangeCallback(handleMtuChange);
       BlePeripheral.setCharacteristicSubscriptionChangeCallback(handleSubscriptionChange);
+      // The plugin keeps one Bluetooth state callback; nothing else in the app sets it.
+      BlePeripheral.setBleStateChangeCallback(handleBleStateChange);
 
       debugPrint('[BLE Server] Initialization complete');
     } catch (e) {
@@ -318,8 +323,12 @@ class BleServerService {
   }
 
   /// Stop advertising
+  ///
+  /// Forgets the subscribers to B first: updates stay unsynced until a Front
+  /// Desk subscribes again.
   Future<void> stopAdvertising() async {
     debugPrint('[BLE Server] Stopping advertising');
+    _statusSubscribers.clear();
 
     try {
       await BlePeripheral.stopAdvertising();
@@ -412,6 +421,21 @@ class BleServerService {
     }
   }
 
+  /// Handle a Bluetooth state report from the plugin ([poweredOn] true when on)
+  ///
+  /// When Bluetooth is not powered on, every client is gone: the subscribers
+  /// to B and the payload limits are forgotten. CoreBluetooth reports no
+  /// unsubscribe when the Back Office's own radio turns off, so without this a
+  /// stale subscriber would let updates be marked synced with no one there.
+  @visibleForTesting
+  void handleBleStateChange(bool poweredOn) {
+    debugPrint('[BLE Server] Bluetooth state: ${poweredOn ? 'powered on' : 'not powered on'}');
+    if (poweredOn) return;
+    _statusSubscribers.clear();
+    _payloadLimits.clear();
+    debugPrint('[BLE Server] Bluetooth is off; subscribers to Queue Status and payload limits forgotten');
+  }
+
   /// Handle client connection status changes
   ///
   /// A disconnect forgets that device's payload limit, read snapshot and
@@ -455,7 +479,8 @@ class BleServerService {
   ///
   /// [mtu] is the ATT MTU on Android and `maximumUpdateValueLength` (already a
   /// payload size) on Apple; see [payloadLimitFromReported].
-  void _handleMtuChange(String deviceId, int mtu) {
+  @visibleForTesting
+  void handleMtuChange(String deviceId, int mtu) {
     final bool reportsAttMtu = defaultTargetPlatform == TargetPlatform.android;
     _payloadLimits[deviceId] = payloadLimitFromReported(mtu, reportsAttMtu: reportsAttMtu);
     debugPrint(
@@ -598,6 +623,19 @@ class BleServerService {
 
     debugPrint('[BLE Server] Write request from $deviceId: char=$characteristicId, offset=$offset, ${value.length} bytes');
 
+    // Log only: a device writing to A or C without a subscription to B gets
+    // no live status updates. Once per device.
+    if ((sameUuid(characteristicId, requestCharacteristicUuid) ||
+            sameUuid(characteristicId, fullQueueSyncCharacteristicUuid)) &&
+        !_statusSubscribers.contains(deviceId) &&
+        _loggedUnsubscribedWriters.add(deviceId)) {
+      debugPrint(
+        '[BLE Server] $deviceId is connected (it writes) but not subscribed to Queue Status (B); '
+        'status updates stay unsynced until it subscribes. Likely cause: a hot restart of the '
+        'Back Office, which forgets subscriptions the native side still holds',
+      );
+    }
+
     // Only handle writes for Request Characteristic (A)
     if (sameUuid(characteristicId, requestCharacteristicUuid)) {
       // Append incoming data to the buffer for this device
@@ -669,6 +707,7 @@ class BleServerService {
 
   /// Dispose of resources
   Future<void> dispose() async {
+    _statusSubscribers.clear();
     await stopAdvertising();
     await BlePeripheral.clearServices();
     _writeTimers.forEach((_, timer) => timer.cancel());

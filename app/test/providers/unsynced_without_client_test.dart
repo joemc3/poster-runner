@@ -91,6 +91,24 @@ void main() {
   /// Handshakes started by subscriptions to B, not yet awaited
   late List<Future<bool>> handshakes;
 
+  /// A Back Office SyncService over [server], with short waits and [pacingBetweenSends], wired as the app does
+  void useSync(Duration pacingBetweenSends) {
+    sync = SyncService(
+      bleServerService: server,
+      connectionProvider: BleConnectionProvider(),
+      persistenceService: hive.persistenceService,
+      backOfficeProvider: backOffice,
+      handshakeStepWait: stepWait,
+      statusUpdatePacing: pacingBetweenSends,
+      statusRetryDelay: const Duration(milliseconds: 1),
+      subscriberHandshakeRetryDelay: const Duration(milliseconds: 10),
+    );
+    backOffice.setSyncService(sync);
+    // The app's wiring: a subscription to B starts the Back Office handshake.
+    final Future<bool> Function(String) start = BleInitializer.handshakeOnStatusSubscribe(sync);
+    server.onStatusSubscribed = (String deviceId) => handshakes.add(start(deviceId));
+  }
+
   setUp(() async {
     hive = await HiveTestEnvironment.create();
     // Both roles over one store: their boxes differ.
@@ -120,20 +138,7 @@ void main() {
       },
     );
     await server.handleAdvertisingStatusUpdate(true, null);
-    sync = SyncService(
-      bleServerService: server,
-      connectionProvider: BleConnectionProvider(),
-      persistenceService: hive.persistenceService,
-      backOfficeProvider: backOffice,
-      handshakeStepWait: stepWait,
-      statusUpdatePacing: pacing,
-      statusRetryDelay: const Duration(milliseconds: 1),
-      subscriberHandshakeRetryDelay: const Duration(milliseconds: 10),
-    );
-    backOffice.setSyncService(sync);
-    // The app's wiring: a subscription to B starts the Back Office handshake.
-    final Future<bool> Function(String) start = BleInitializer.handshakeOnStatusSubscribe(sync);
-    server.onStatusSubscribed = (String deviceId) => handshakes.add(start(deviceId));
+    useSync(pacing);
   });
 
   tearDown(() async {
@@ -434,21 +439,46 @@ void main() {
 
   // Review round 1, finding 5: a live send and Step 2 do not send the same
   // record twice.
-  test('Step 2 skips a record that is being sent live', () async {
+  test('Step 2 waits for a live send in flight and does not send the record again', () async {
     await subscribe();
     final Completer<void> gate = Completer<void>();
     duringSend = (_) => gate.future;
 
     final Future<PosterRequest> releasing = releaseOne();
     await waitUntil(() => sendAttempts.isNotEmpty);
-    expect(await sync.executeReconnectionHandshake(), isTrue);
+    final Future<bool> handshake = sync.executeReconnectionHandshake();
+    await Future<void>.delayed(stepWait * 3); // Step 2 is waiting for the live send
     expect(sendAttempts, hasLength(1));
 
     duringSend = null;
     gate.complete();
     final PosterRequest released = await releasing;
+    expect(await handshake, isTrue);
     expectDeliveredOnce(released);
     expect(sendAttempts, <String>[released.uniqueId]);
+  });
+
+  // Review round 2, finding 1: a live send that fails while Step 2 waits for
+  // it is sent by Step 2.
+  test('a live send that fails every try while Step 2 runs is sent by Step 2, once', () async {
+    await subscribe();
+    final Completer<void> gate = Completer<void>();
+    duringSend = (_) => gate.future;
+    failNextSends = SyncService.maxRetries; // every try of the live send
+
+    final Future<PosterRequest> releasing = releaseOne();
+    await waitUntil(() => sendAttempts.isNotEmpty);
+    final Future<bool> handshake = sync.executeReconnectionHandshake();
+    await Future<void>.delayed(stepWait * 3);
+
+    duringSend = null;
+    gate.complete();
+    final PosterRequest released = await releasing;
+    expect(await handshake, isTrue);
+
+    expect(sendAttempts, hasLength(SyncService.maxRetries + 1));
+    expectDeliveredOnce(released);
+    expect(backOffice.getUnsyncedFulfilledCount(), 0);
   });
 
   test('a live send of a record Step 2 is sending is not made', () async {
@@ -466,5 +496,39 @@ void main() {
     expect(await Future.wait(handshakes), <bool>[true]);
     expectDeliveredOnce(released);
     expect(sendAttempts, <String>[released.uniqueId]);
+  });
+
+  // Review round 2, finding 3: one subscriber handshake loop at a time.
+  test('two subscriptions while handshakes keep failing make at most three handshakes', () async {
+    final PosterRequest released = await releaseOne();
+    failNextSends = 1000;
+
+    server.handleSubscriptionChange(frontDeskId, characteristicB, true, null);
+    server.handleSubscriptionChange('front-desk-2', characteristicB, true, null);
+    expect(handshakes, hasLength(2));
+    expect(identical(handshakes[0], handshakes[1]), isTrue);
+    expect(await Future.wait(handshakes), <bool>[false, false]);
+
+    // Three handshakes, each trying its one send three times.
+    expect(sendAttempts, hasLength(SyncService.subscriberHandshakeTries * SyncService.maxRetries));
+    expectWaiting(released);
+  });
+
+  // Review round 2, finding 4: one pacing gate for every send on B.
+  test('a live send right after a Step 2 send is spaced by the pacing', () async {
+    const Duration widePacing = Duration(milliseconds: 200);
+    useSync(widePacing);
+    final PosterRequest waiting = await releaseOne();
+    final Stopwatch clock = Stopwatch()..start();
+    final List<Duration> sentAt = <Duration>[];
+    duringSend = (_) async => sentAt.add(clock.elapsed);
+
+    expect(await subscribe(), <bool>[true]);
+    final PosterRequest live = await releaseOne();
+
+    expect(sendAttempts, <String>[waiting.uniqueId, live.uniqueId]);
+    expect(sentAt[1] - sentAt[0], greaterThanOrEqualTo(widePacing));
+    expectDeliveredOnce(waiting);
+    expectDeliveredOnce(live);
   });
 }

@@ -51,7 +51,8 @@ class SyncService {
   /// [defaultHandshakeStepWait] unless a test sets a shorter one
   final Duration handshakeStepWait;
 
-  /// Pause between two status updates sent in Step 2
+  /// Least time between the starts of two status updates on B, live or in
+  /// Step 2 (one shared gate, see [_waitForSendSlot])
   ///
   /// ble_peripheral 2.4.0 has no flow control: Android posts each
   /// notification without waiting for the last one to be sent, and Apple
@@ -78,9 +79,17 @@ class SyncService {
   /// [defaultSubscriberHandshakeRetryDelay] unless a test sets a shorter one
   final Duration subscriberHandshakeRetryDelay;
 
-  // uniqueIds of the status updates being sent now, live or in Step 2, so the
-  // other path does not send the same record a second time
-  final Set<String> _statusSendsInFlight = <String>{};
+  // The status updates being sent now, live or in Step 2, by uniqueId: each
+  // one's send and mark, with whether it was sent. The other path does not
+  // send the same record a second time; Step 2 waits for a live one.
+  final Map<String, Future<bool>> _statusSendsInFlight = <String, Future<bool>>{};
+
+  // When the next status update on B may start: [statusUpdatePacing] after
+  // the previous one started, live or in Step 2 (see [_waitForSendSlot])
+  Future<void> _nextSendSlot = Future<void>.value();
+
+  // The subscriber handshake loop running now, if any (one at a time)
+  Future<bool>? _subscriberHandshake;
 
   SyncService({
     BleService? bleService,
@@ -220,7 +229,23 @@ class SyncService {
   /// Front Desk is still subscribed, up to [subscriberHandshakeTries]
   /// handshakes in all; it stops as soon as no one is subscribed (the next
   /// subscription starts again). Returns whether a handshake succeeded.
-  Future<bool> handshakeForSubscriber() async {
+  ///
+  /// One loop runs at a time: a subscription that comes while one runs gets
+  /// the running loop's result instead of starting a second (the loop checks
+  /// for a subscriber before each try).
+  Future<bool> handshakeForSubscriber() {
+    final Future<bool>? running = _subscriberHandshake;
+    if (running != null) {
+      debugPrint('[Sync Service] A subscriber handshake is running; this subscription joins it');
+      return running;
+    }
+    final Future<bool> started = _runSubscriberHandshakes();
+    _subscriberHandshake = started;
+    started.whenComplete(() => _subscriberHandshake = null);
+    return started;
+  }
+
+  Future<bool> _runSubscriberHandshakes() async {
     final BleServerService? server = _bleServerService;
     bool noSubscriber() {
       if (server == null || server.hasStatusSubscriber) return false;
@@ -421,7 +446,9 @@ class SyncService {
   /// next subscription to B starts the handshake again).
   ///
   /// Each record is checked again just before its send: one cleared (Clear
-  /// All), already synced, or being sent live right now is skipped.
+  /// All) or already synced is skipped. For one being sent live right now,
+  /// Step 2 waits for that send and then checks again, so a live send that
+  /// failed is sent here.
   Future<bool> _pushUnsyncedStatusUpdates() async {
     if (_backOfficeProvider == null) {
       debugPrint('[Sync Service] No Back Office provider available');
@@ -448,44 +475,57 @@ class SyncService {
 
     debugPrint('[Sync Service] Found ${unsyncedUpdates.length} unsynced status updates');
 
-    // Push each update with retry logic, paced
-    bool sentOne = false;
+    // Push each update with retry logic (paced in _sendInFlight)
     for (final PosterRequest listed in unsyncedUpdates) {
-      if (sentOne) {
-        await Future.delayed(statusUpdatePacing);
+      Future<bool>? live = _statusSendsInFlight[listed.uniqueId];
+      while (live != null) {
+        debugPrint('[Sync Service] Status update ${listed.uniqueId} is being sent live; waiting for it');
+        await live;
+        live = _statusSendsInFlight[listed.uniqueId];
       }
       final PosterRequest? request = _persistenceService.getFulfilledRequest(listed.uniqueId);
       if (request == null || request.isSynced) {
         debugPrint('[Sync Service] Status update ${listed.uniqueId} cleared or synced meanwhile; skipped');
         continue;
       }
-      if (_statusSendsInFlight.contains(request.uniqueId)) {
-        debugPrint('[Sync Service] Status update ${request.uniqueId} is being sent live; skipped');
-        continue;
-      }
 
-      sentOne = true;
       final bool success = await _sendInFlight(request);
       if (!success) {
         debugPrint('[Sync Service] Failed to push status update: ${request.uniqueId}');
         return false;
       }
-
-      await _markStatusSynced(request.uniqueId);
     }
 
     debugPrint('[Sync Service] All unsynced status updates pushed successfully');
     return true;
   }
 
-  /// [_sendStatusUpdateWithRetry], with [request] counted as in flight meanwhile
-  Future<bool> _sendInFlight(PosterRequest request) async {
-    _statusSendsInFlight.add(request.uniqueId);
-    try {
-      return await _sendStatusUpdateWithRetry(request);
-    } finally {
-      _statusSendsInFlight.remove(request.uniqueId);
-    }
+  /// Send [request] on B when its pacing slot comes, and mark it synced if
+  /// sent, with the whole counted as in flight meanwhile
+  ///
+  /// Returns whether it was sent.
+  Future<bool> _sendInFlight(PosterRequest request) {
+    final String uniqueId = request.uniqueId;
+    final Future<bool> sending = () async {
+      await _waitForSendSlot();
+      final bool sent = await _sendStatusUpdateWithRetry(request);
+      if (sent) await _markStatusSynced(uniqueId);
+      return sent;
+    }();
+    _statusSendsInFlight[uniqueId] = sending;
+    return sending.whenComplete(() {
+      if (identical(_statusSendsInFlight[uniqueId], sending)) {
+        _statusSendsInFlight.remove(uniqueId);
+      }
+    });
+  }
+
+  /// Wait until [statusUpdatePacing] has passed since the previous status
+  /// update on B started, live or in Step 2 (no wait when none is recent)
+  Future<void> _waitForSendSlot() {
+    final Future<void> slot = _nextSendSlot;
+    _nextSendSlot = slot.then((_) => Future<void>.delayed(statusUpdatePacing));
+    return slot;
   }
 
   /// Mark a sent status update synced, if its record is still there
@@ -704,7 +744,7 @@ class SyncService {
       return true; // Return true because we successfully queued it
     }
 
-    if (_statusSendsInFlight.contains(request.uniqueId)) {
+    if (_statusSendsInFlight.containsKey(request.uniqueId)) {
       // Step 2 is sending this record now and marks it when done
       debugPrint('[Sync Service] Status update ${request.uniqueId} is being sent in Step 2; not sent twice');
       return true;
@@ -712,13 +752,12 @@ class SyncService {
 
     debugPrint('[Sync Service] Sending status update: ${request.uniqueId}');
 
-    // Try to send with retry logic
+    // Try to send with retry logic; marked synced when sent: handed to the
+    // platform for a subscribed Front Desk (delivery is not confirmed; the
+    // Front Desk's Step 3 read covers a loss)
     final success = await _sendInFlight(request);
 
     if (success) {
-      // Mark as synced: handed to the platform for a subscribed Front Desk
-      // (delivery is not confirmed; the Front Desk's Step 3 read covers a loss)
-      await _markStatusSynced(request.uniqueId);
       debugPrint('[Sync Service] Status update sent and marked as synced');
     } else {
       debugPrint('[Sync Service] Status update send failed - marked as unsynced for later');

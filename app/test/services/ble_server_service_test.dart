@@ -460,6 +460,33 @@ void main() {
       expect(decode(sentValues.single), realisticRelease().toQueueStatusJson());
     });
 
+    test('Bluetooth not powered on forgets the subscribers and the payload limits', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      s.handleMtuChange('fd-1', 185);
+      expect(s.maxPayloadBytes, isNotNull);
+
+      s.handleBleStateChange(true);
+      expect(s.hasStatusSubscriber, isTrue);
+      expect(s.maxPayloadBytes, isNotNull);
+
+      s.handleBleStateChange(false);
+      expect(s.hasStatusSubscriber, isFalse);
+      expect(s.maxPayloadBytes, isNull);
+      await expectLater(
+        s.sendStatusUpdate(realisticRelease()),
+        throwsA(isA<NoStatusSubscriberException>()),
+      );
+      expect(sentOn, isEmpty);
+    });
+
+    test('stopping advertising forgets the subscribers', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      await s.stopAdvertising(); // the plugin call fails in a test; caught and logged
+      expect(s.hasStatusSubscriber, isFalse);
+    });
+
     test('after the subscriber unsubscribes, the next send throws again', () async {
       final BleServerService s = await advertisingServer();
       s.handleSubscriptionChange('fd-1', b, true, null);
