@@ -135,3 +135,6 @@ UI_IMPLEMENTATION.md
 # The owner's beads.jsonl stays visible until he decides what to do with it.
 .beads/*
 !.beads/beads.jsonl
+
+# Session process records (tool/session-run.sh, make tidy): local only.
+.session/
