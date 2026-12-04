@@ -10,7 +10,7 @@ When the BLE connection is unexpectedly terminated (e.g., devices move out of ra
 |**Device**|**Action Taken**|
 |---|---|
 |**Front Desk**|1. **Immediate Feedback:** Display a visual warning (e.g., a red banner: "**Connection Lost - Caching Requests Locally**"). 2. **Local Caching:** All new requests created by the user are saved locally in the Hive box with the `isSynced: false` flag. 3. **Block Status Updates:** Stop attempting to read or subscribe to the Queue Status Characteristic (B).|
-|**Back Office**|1. **Immediate Feedback:** Display a visual warning (e.g., a yellow banner: "**Client Disconnected - Pending Status Updates Will Be Sent When Client Returns**"). 2. **Local Flagging:** Any subsequent "PULL" actions will update the local Hive box and set the request's `isSynced: false` flag for transmission later.|
+|**Back Office**|1. **Immediate Feedback:** Display a visual warning (e.g., a yellow banner: "**Client Disconnected - Pending Status Updates Will Be Sent When Client Returns**"). 2. **Local Flagging:** Any subsequent "PULL" actions will update the local Hive box and set the request's `isSynced: false` flag for transmission later. "Disconnected" here means no Front Desk is subscribed to the Queue Status Characteristic (B): a client that is connected but not subscribed would not receive the update, and an Apple Back Office gets no disconnect callback, so the Back Office goes by subscriptions to B, which both platforms report (an Apple Back Office also reports an unsubscribe when the client disconnects; Android reports an unsubscribe for each subscribed characteristic).|
 
 ---
 
@@ -43,6 +43,8 @@ The Back Office pushes any "PULLED" status updates that occurred while the Front
     
 3. Upon receiving the successful acknowledgment from the Client, the Server updates the local request's **`isSynced` to `true`**.
     
+
+The Back Office starts its handshake each time a Front Desk subscribes to Characteristic B; that is when the updates made while no one was subscribed go out. With no Front Desk subscribed, Step 2 fails and marks nothing, and a live update is not sent and stays `isSynced: false` (no retries: nothing could receive it). A record is marked synced once its update was handed to the platform for a subscribed Front Desk. Delivery over B is not confirmed (the BLE plugin has no flow control, so a burst can lose updates silently; every send on B, live or in Step 2, starts at least 150 ms after the previous one): the Step 3 read at every Front Desk reconnect is what guarantees the Front Desk ends with every release. If the Back Office handshake fails while the Front Desk stays subscribed, it is tried again 5 seconds later, at most three handshakes in all, and stops as soon as no Front Desk is subscribed; one such retry loop runs at a time. A record is marked synced only if it is still stored, so one cleared while its update was being sent stays gone. When a record is being sent live at that moment, Step 2 waits for that send and checks the record again: sent, it is skipped; failed, Step 2 sends it. A live send skips a record Step 2 is sending. Neither path sends a record twice. A release the Front Desk missed reaches it at the next reconnect once: in Step 2 over B, and in the Step 3 read, which serves every fulfilled record whatever its `isSynced` and is saved by `uniqueId`. A record an older build marked synced without sending it is not sent again in Step 2; the Step 3 read delivers it.
 
 #### Status Updates on the Front Desk (live and in Step 2)
 
@@ -80,6 +82,7 @@ To ensure the Front Desk's Delivered Audit log is complete, the Client requests 
 |**Error Scenario**|**Resolution Strategy**|
 |---|---|
 |**BLE Write/Indicate Timeout**|Retry the operation up to **three times** after a short delay (e.g., 2 seconds). If all retries fail, immediately flag the request as **`isSynced: false`** and return to the **Disconnected State**.|
+|**No Front Desk Subscribed to B**|The status update is not sent and stays **`isSynced: false`**, without retries; the Back Office's unsynced count shows it. The next subscription to B starts the Back Office handshake, whose Step 2 sends it. After a hot restart of the Back Office (debug builds only) a Front Desk still subscribed from before is not known until it reconnects; until then releases stay unsynced and reach it through the Step 3 read.|
 |**Data Corruption**|If a received BLE payload is malformed, reject the packet, do not apply the change, and log the error locally. Rely on the **Full Queue Reconciliation** (Step 3) to correct the state upon the next successful connection.|
 |**Duplicate `uniqueId` Received**|If a device receives a new request that shares a `uniqueId` with an existing local request, **ignore the incoming request** and rely on the local state, as the duplicate suggests a delayed retry or an old packet. The status will be updated later by a proper status change or the full sync.|
 

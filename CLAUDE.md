@@ -15,6 +15,8 @@ flutter pub get
 flutter run  # Run on two devices to test BLE sync
 ```
 
+An agent session does not run `flutter run` directly: it starts the app through `tool/session-run.sh` (`make run-macos` for the macOS app; for another device, `cd app && ../tool/session-run.sh flutter run -d <device-id>`), so that `make tidy` can stop it. See "Check and tidy" below. The interactive commands here are for a person at the terminal.
+
 **View current work:**
 ```bash
 # Session start protocol (AUTOMATIC)
@@ -34,9 +36,15 @@ gh issue list --label task
 ### Check and tidy (repository root)
 
 ```bash
-make check   # flutter analyze, then flutter test, in app/; must exit 0 before a commit is called green
-make tidy    # stops whatever a session here started (the macOS app run from app/build); says so when nothing is running
+make check      # the tidy test, then flutter analyze and flutter test in app/; must exit 0 before a commit is called green
+make run-macos  # flutter run -d macos from app/, in the background through tool/session-run.sh (PID recorded, log under .session/logs/)
+make tidy       # stops the processes this session recorded, and their descendants; nothing else
+make test-tidy  # the tidy test alone: stand-in sleep processes, a temporary PID file, a few seconds
 ```
+
+Anything long-running a session starts (the app, `flutter run`, a watcher) goes through `tool/session-run.sh <command> [args...]`, run from the directory the command needs (`make run-macos` does this for the macOS app). The script starts it in the background with nohup, writes its output to `.session/logs/`, and records its PID and start time in `.session/pids` (gitignored). `make tidy` (`tool/session-tidy.sh`) stops each recorded process and its descendants (so a recorded `flutter run` and the app it launched), by PID only: TERM, then KILL after 5 seconds for any still running. It never matches names or command lines, so an app started any other way, such as from VS Code or by hand in this checkout, keeps running; a session that starts the app without the script leaves it for the owner to stop. A recorded PID that has exited, or that now belongs to another process (its start time differs), is skipped. If a recorded `flutter run` died and left its app running, the app is no longer its child and tidy cannot find it by PID; tidy says so, and the session finds that app's PID with `ps` and stops it by PID. It says so when nothing is recorded.
+
+Gradle daemons are left alone: they are shared by every project on this machine and reused across builds, so a session cannot tell which one it started; they stop on their own after 3 hours idle; and `gradlew --stop` would stop other projects' daemons too.
 
 To see scan to release in the real macOS app (no scanner needed; isolated Hive store, scans sent as fast timed key events, screenshot path printed at the end):
 
@@ -44,7 +52,7 @@ To see scan to release in the real macOS app (no scanner needed; isolated Hive s
 cd app && flutter test integration_test/back_office_scan_driver_test.dart -d macos
 ```
 
-`make check` is the one check command for this repository. `make tidy` is the cleanup step at the end of every session; this project uses no containers or shared data, so it only stops local processes.
+`make check` is the one check command for this repository. `make tidy` is the cleanup step at the end of every session; this project uses no containers or shared data, so it only stops the local processes this session recorded.
 
 ### Development
 ```bash
@@ -59,6 +67,9 @@ flutter run
 
 # Run on specific device
 flutter run -d <device-id>
+
+# Agent sessions: start it through the session script instead, so make tidy can stop it
+../tool/session-run.sh flutter run -d <device-id>
 
 # Hot reload: Press 'r' in terminal
 # Hot restart: Press 'R' in terminal
@@ -268,6 +279,8 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
    - Short form: `{uniqueId, status, timestampPulled}` (about 119 bytes), when the middle form does not fit either. A release the Front Desk never sent then reaches it through Characteristic C on the next reconnect.
    - The limit comes from the `ble_peripheral` MTU callback: minus 3 on Android (it reports the ATT MTU), as is on iOS and macOS (it reports `maximumUpdateValueLength`). The limit is kept per device and the smallest applies; a device's limit is removed when it disconnects or unsubscribes from B. Characteristics are matched with `BleServerService.sameUuid` (case ignored, a short id such as `A002` expanded to the full base UUID).
    - Badge text, order ID and title are never sent.
+   - Sent only to a subscriber. The Back Office keeps the devices subscribed to B (`BleServerService.hasStatusSubscriber`; subscribe adds, unsubscribe or disconnect removes, a disconnect with an empty id clears all; Bluetooth not powered on (`setBleStateChangeCallback`, since CoreBluetooth sends no unsubscribe when the Back Office radio turns off), `stopAdvertising` and `dispose` clear all, Bluetooth off also the payload limits). A device that writes to A or C without being subscribed to B is logged once (likely a hot restart). With none, `sendStatusUpdate` throws `NoStatusSubscriberException` and sends nothing (the plugin's update is a silent success with no subscriber, and an Apple Back Office's connected flag, set by the first write, is never cleared). The update stays `isSynced: false`. Each subscription to B calls `onStatusSubscribed`, which starts the Back Office handshake (`BleInitializer.handshakeOnStatusSubscribe`, `SyncService.handshakeForSubscriber`); its Step 2 sends what is waiting. The plugin call is behind the constructor's `updateCharacteristic` seam.
+   - Delivery is not confirmed. `ble_peripheral` 2.4.0 has no flow control (Android posts each notification without waiting for the last to be sent; Apple ignores the false `updateValue` returns when its queue is full), so a burst can lose updates silently. "Synced" on the Back Office means the update was handed to the platform for a subscribed Front Desk. Every send on B, live or Step 2, starts at least `statusUpdatePacing` (150 ms) after the previous one started (one shared gate); the Step 3 read at every Front Desk reconnect is what guarantees the Front Desk ends with every release.
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk, read in pages (`lib/services/full_queue_pages.dart`); properties Write (with response) and Read
@@ -298,12 +311,16 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
 
 **On Disconnection:**
 - Front Desk: Displays warning banner, caches new requests locally with `isSynced: false`
-- Back Office: Displays warning banner, flags status updates with `isSynced: false`
+- Back Office: Displays warning banner, flags status updates with `isSynced: false`. "Disconnected" here means no Front Desk subscribed to B: a status update is marked synced only once it was handed to the platform for a subscriber (delivery not confirmed; see B above). With none, it is not sent (no retries), stays unsynced and shows in the unsynced count (`getUnsyncedFulfilledCount`, refreshed by the provider's listener on the `fulfilled_requests` box)
 
 **Three-Step Reconnection Handshake:**
 1. Front Desk pushes all unsynced requests
 2. Back Office pushes all unsynced status updates
 3. Front Desk reads full queue state for reconciliation
+
+The Front Desk starts its handshake on connect; the Back Office starts its own when a Front Desk subscribes to B. Back Office Step 2 with no subscriber fails and marks nothing. A release the Front Desk missed reaches it once at the next reconnect: over B in Step 2, and in the Step 3 read (which serves every fulfilled record whatever its isSynced; the audit is saved by uniqueId). The passive waits (Front Desk before Step 3, Back Office before Step 2) are `handshakeStepWait`, 2 s.
+
+Back Office details: a failed handshake started by a subscription is tried again `subscriberHandshakeRetryDelay` (5 s) later while a Front Desk is still subscribed, at most `subscriberHandshakeTries` (3) handshakes, stopping as soon as no one is subscribed. One such loop runs at a time; a subscription that comes while one runs joins it. A record is marked synced by reading it again and saving that copy, and only if it is still in `fulfilled_requests`, so one cleared (Clear All) while its update was being sent stays gone. Step 2 checks each record again just before its send and skips one cleared or already synced. `SyncService` keeps each status send in flight (its send and mark) by uniqueId: Step 2 waits for a live one and then checks the record again, so a live send that failed is sent by Step 2; a live send of a record Step 2 is sending is not made.
 
 One handshake runs at a time (`SyncService.executeReconnectionHandshake`): a call while one runs waits for it, then runs its own. At most one waits; a further call joins the waiting one. A waiting handshake waits at most 10 minutes (`handshakeWaitLimit`) for the running one, then runs anyway.
 
@@ -776,8 +793,10 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text
 - `test/screens/back_office/fulfilled_log_search_test.dart` - Delivered log search fields and the Clear All confirmation text
 - `test/screens/back_office/delivered_log_screen_test.dart` - Delivered log widget tests: recipient lines, search by badge, Clear All emptying the log and the review count
-- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, the per-device Characteristic C read snapshot (page requests, pages and reads at an offset are in full_queue_pages_test.dart), and "advertising already started" taken as advertising (the plugin stood in for)
+- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, the per-device Characteristic C read snapshot (page requests, pages and reads at an offset are in full_queue_pages_test.dart), "advertising already started" taken as advertising (the plugin stood in for), and the subscribers to B (subscribe, unsubscribe, disconnect, short UUID, other characteristics ignored, Bluetooth off and stopping advertising clear them; a send with none throws and reaches no plugin)
 - `test/providers/refused_status_updates_test.dart` - Releases made while status updates were refused reach the Front Desk at the next reconnect (Step 2 push, or the Step 3 paged read)
+- `test/providers/unsynced_without_client_test.dart` - Releases with no Front Desk subscribed to B (none connected, or connected and not subscribed, or after an unsubscribe or disconnect) stay unsynced and are sent over B once when one subscribes; a full reconnect (Step 2 over B, Step 3 over C) leaves one record; a record an older build marked synced but never sent arrives through Step 3 only; the provider notifies when Step 2 marks records synced; Step 2 sends are paced; a record cleared while it is sent (Step 2 or live) stays gone; a failed subscriber handshake is retried (succeeds once, stops after three, stops when no one is subscribed), and two subscriptions share one retry loop; a live send and Step 2 never send one record twice, and a live send that fails while Step 2 waits for it is sent by Step 2; a live send right after a Step 2 send is paced
+- `test/services/sync_service_subscriber_handshake_test.dart` - A subscriber handshake that meets an error completes with false, not an error (nothing awaits it), and the next one starts afresh
 - `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 
 **Test Coverage:** Low - models, Back Office provider, persistence, scanning, Front Desk status updates and the status payload size; no tests against a BLE device yet
@@ -831,6 +850,8 @@ This project has specialized agents configured in `.claude/agents/` to help with
 7. **CCCD Auto-Added:** ble_peripheral automatically adds CCCD descriptors for notify/indicate properties
 8. **Payload Buffering:** BLE server buffers writes with 1-second timer to handle fragmented messages
 9. **Advertising Already Started:** the native peripheral outlives a hot restart, and a second start fails with "Advertising has already started." (Android: "Already started"). `BleServerService` then asks the platform (`BlePeripheral.isAdvertising`) and counts as advertising if it says so. Only a failed start asks (Android's answer is a cached flag), and an answer that arrives after a newer report or a stop is ignored
+10. **Hot Restart Forgets the Subscriber:** the native peripheral and the Front Desk's subscription to B survive a hot restart, but the Back Office's subscriber set starts empty. Until the Front Desk reconnects, releases stay unsynced and are not sent live; they reach the Front Desk through Step 3 at its next reconnect. Debug builds only (a full restart drops the connection); no workaround by design
+11. **Connected Is Not Subscribed:** a Back Office status update goes out only to a client subscribed to B (`hasStatusSubscriber`), never on `isClientConnected`: with no subscriber the plugin's update succeeds silently on both platforms, and on Apple the connected flag (set by the first write, no connection callback) is never cleared
 
 ## Design Philosophy
 

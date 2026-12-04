@@ -304,8 +304,12 @@ void main() {
       final BleServerService s = server(platform: true);
       await s.handleAdvertisingStatusUpdate(false, 'Advertising has already started.');
       expect(s.isAdvertising, isTrue);
-      // No client connected: the update is left for the reconnect, not refused.
-      await expectLater(s.sendStatusUpdate(realisticRelease()), completes);
+      // No client subscribed: the update is left for the reconnect, not refused
+      // as not advertising.
+      await expectLater(
+        s.sendStatusUpdate(realisticRelease()),
+        throwsA(isA<NoStatusSubscriberException>()),
+      );
     });
 
     test('Android "Already started" while the platform advertises counts as advertising', () async {
@@ -351,6 +355,148 @@ void main() {
       answer.complete(true);
       await failed;
       expect(s.isAdvertising, isFalse);
+    });
+  });
+
+  // A status update counts as sent only when a Front Desk is subscribed to
+  // Characteristic B. The plugin's send is stood in for by updateCharacteristic.
+  group('subscribers to Queue Status (B)', () {
+    const String b = BleServerService.queueStatusCharacteristicUuid;
+    late List<String> sentOn;
+    late List<Uint8List> sentValues;
+    late List<String> subscribed;
+
+    Future<BleServerService> advertisingServer() async {
+      sentOn = <String>[];
+      sentValues = <Uint8List>[];
+      subscribed = <String>[];
+      final BleServerService s = BleServerService(
+        queryAdvertising: () async => true,
+        updateCharacteristic: (String characteristicId, Uint8List value) async {
+          sentOn.add(characteristicId);
+          sentValues.add(value);
+        },
+      );
+      s.onStatusSubscribed = subscribed.add;
+      await s.handleAdvertisingStatusUpdate(true, null);
+      return s;
+    }
+
+    test('subscribe adds the device and calls onStatusSubscribed; unsubscribe removes it', () async {
+      final BleServerService s = await advertisingServer();
+      expect(s.hasStatusSubscriber, isFalse);
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      expect(s.hasStatusSubscriber, isTrue);
+      expect(subscribed, <String>['fd-1']);
+      s.handleSubscriptionChange('fd-1', b, false, null);
+      expect(s.hasStatusSubscriber, isFalse);
+      expect(subscribed, <String>['fd-1']);
+    });
+
+    test('the short UUID form (A002, any case) counts as B', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', 'a002', true, null);
+      expect(s.hasStatusSubscriber, isTrue);
+      s.handleSubscriptionChange('fd-1', 'A002', false, null);
+      expect(s.hasStatusSubscriber, isFalse);
+    });
+
+    test('other characteristics are ignored', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', BleServerService.requestCharacteristicUuid, true, null);
+      s.handleSubscriptionChange('fd-1', BleServerService.fullQueueSyncCharacteristicUuid, true, null);
+      expect(s.hasStatusSubscriber, isFalse);
+      expect(subscribed, isEmpty);
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      s.handleSubscriptionChange('fd-1', 'A003', false, null);
+      expect(s.hasStatusSubscriber, isTrue);
+    });
+
+    test('a disconnect removes that device only; an empty device id removes all', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      s.handleSubscriptionChange('fd-2', b, true, null);
+      s.handleConnectionStateChange('fd-1', false);
+      expect(s.hasStatusSubscriber, isTrue);
+      s.handleConnectionStateChange('fd-2', false);
+      expect(s.hasStatusSubscriber, isFalse);
+
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      s.handleSubscriptionChange('fd-2', b, true, null);
+      s.handleConnectionStateChange('', false);
+      expect(s.hasStatusSubscriber, isFalse);
+    });
+
+    test('a connected client that is not subscribed does not count', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleConnectionStateChange('fd-1', true);
+      expect(s.isClientConnected, isTrue);
+      expect(s.hasStatusSubscriber, isFalse);
+    });
+
+    test('with no subscriber, a send throws and nothing reaches the plugin', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleConnectionStateChange('fd-1', true);
+      await expectLater(
+        s.sendStatusUpdate(realisticRelease()),
+        throwsA(isA<NoStatusSubscriberException>()),
+      );
+      expect(sentOn, isEmpty);
+    });
+
+    test('not advertising is still refused first, as before', () async {
+      final BleServerService s = BleServerService(
+        queryAdvertising: () async => false,
+        updateCharacteristic: (String characteristicId, Uint8List value) async {},
+      );
+      await expectLater(s.sendStatusUpdate(realisticRelease()), throwsStateError);
+    });
+
+    test('with a subscriber, a send goes to the plugin on B with the payload', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      await s.sendStatusUpdate(realisticRelease());
+      expect(sentOn, <String>[b]);
+      expect(decode(sentValues.single), realisticRelease().toQueueStatusJson());
+    });
+
+    test('Bluetooth not powered on forgets the subscribers and the payload limits', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      s.handleMtuChange('fd-1', 185);
+      expect(s.maxPayloadBytes, isNotNull);
+
+      s.handleBleStateChange(true);
+      expect(s.hasStatusSubscriber, isTrue);
+      expect(s.maxPayloadBytes, isNotNull);
+
+      s.handleBleStateChange(false);
+      expect(s.hasStatusSubscriber, isFalse);
+      expect(s.maxPayloadBytes, isNull);
+      await expectLater(
+        s.sendStatusUpdate(realisticRelease()),
+        throwsA(isA<NoStatusSubscriberException>()),
+      );
+      expect(sentOn, isEmpty);
+    });
+
+    test('stopping advertising forgets the subscribers', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      await s.stopAdvertising(); // the plugin call fails in a test; caught and logged
+      expect(s.hasStatusSubscriber, isFalse);
+    });
+
+    test('after the subscriber unsubscribes, the next send throws again', () async {
+      final BleServerService s = await advertisingServer();
+      s.handleSubscriptionChange('fd-1', b, true, null);
+      await s.sendStatusUpdate(realisticRelease());
+      s.handleSubscriptionChange('fd-1', b, false, null);
+      await expectLater(
+        s.sendStatusUpdate(realisticRelease()),
+        throwsA(isA<NoStatusSubscriberException>()),
+      );
+      expect(sentOn, hasLength(1));
     });
   });
 }

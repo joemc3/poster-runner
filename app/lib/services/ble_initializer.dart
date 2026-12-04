@@ -31,6 +31,22 @@ import 'persistence_service.dart';
 /// await BleInitializer.initializeForBackOffice(context);
 /// ```
 class BleInitializer {
+  /// The Back Office's reaction to a client subscribing to Queue Status (B)
+  ///
+  /// Starts the reconnection handshake ([SyncService.handshakeForSubscriber]:
+  /// one at a time, a failed one tried again while the Front Desk stays
+  /// subscribed), so status updates saved unsynced while no Front Desk was
+  /// subscribed go out on B in Step 2 and are then marked synced. Returns the
+  /// result, for tests; the app ignores it (the handshake catches its own
+  /// errors).
+  @visibleForTesting
+  static Future<bool> Function(String deviceId) handshakeOnStatusSubscribe(SyncService syncService) {
+    return (String deviceId) {
+      debugPrint('[BLE Initializer] $deviceId subscribed to Queue Status; starting the Back Office handshake');
+      return syncService.handshakeForSubscriber();
+    };
+  }
+
   /// Initialize BLE services for Front Desk role
   ///
   /// Creates GATT Client services and wires up FrontDeskProvider
@@ -142,6 +158,9 @@ class BleInitializer {
         }
         // Note: Don't set disconnected for server - it stays advertising
       };
+      // A Front Desk subscribing to Queue Status (B) starts the Back Office
+      // handshake, whose Step 2 sends the updates no one was subscribed for
+      bleServerService.onStatusSubscribed = handshakeOnStatusSubscribe(syncService);
       backOfficeProvider.onQueueChanged = (queue) {
         bleServerService.fullQueueProvider = queue;
       };
