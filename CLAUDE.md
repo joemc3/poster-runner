@@ -15,6 +15,8 @@ flutter pub get
 flutter run  # Run on two devices to test BLE sync
 ```
 
+An agent session does not run `flutter run` directly: it starts the app through `tool/session-run.sh` (`make run-macos` for the macOS app; for another device, `cd app && ../tool/session-run.sh flutter run -d <device-id>`), so that `make tidy` can stop it. See "Check and tidy" below. The interactive commands here are for a person at the terminal.
+
 **View current work:**
 ```bash
 # Session start protocol (AUTOMATIC)
@@ -65,6 +67,9 @@ flutter run
 
 # Run on specific device
 flutter run -d <device-id>
+
+# Agent sessions: start it through the session script instead, so make tidy can stop it
+../tool/session-run.sh flutter run -d <device-id>
 
 # Hot reload: Press 'r' in terminal
 # Hot restart: Press 'R' in terminal
