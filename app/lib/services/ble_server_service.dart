@@ -5,6 +5,27 @@ import 'package:ble_peripheral/ble_peripheral.dart';
 import '../models/poster_request.dart';
 import 'full_queue_pages.dart';
 
+/// Thrown by [BleServerService.sendStatusUpdate] when no Front Desk is
+/// subscribed to Queue Status (B)
+///
+/// Nothing was sent: the update stays unsynced and goes out in Step 2 of the
+/// handshake that the next subscription to B starts.
+class NoStatusSubscriberException implements Exception {
+  const NoStatusSubscriberException(this.uniqueId);
+
+  /// The request whose status update was not sent
+  final String uniqueId;
+
+  @override
+  String toString() =>
+      'NoStatusSubscriberException: no Front Desk is subscribed to Queue Status (B); '
+      'status update for $uniqueId not sent';
+}
+
+/// Sends a value on a characteristic to its subscribers (the plugin's
+/// `BlePeripheral.updateCharacteristic` in the app)
+typedef UpdateCharacteristic = Future<void> Function(String characteristicId, Uint8List value);
+
 /// BLE Server Service (Back Office GATT Server)
 ///
 /// Handles Bluetooth Low Energy GATT server functionality for Back Office device.
@@ -18,10 +39,19 @@ import 'full_queue_pages.dart';
 class BleServerService {
   /// [queryAdvertising] asks the platform whether it is advertising; the
   /// plugin's `BlePeripheral.isAdvertising` unless a test stands in for it.
-  BleServerService({Future<bool?> Function()? queryAdvertising})
-    : _queryAdvertising = queryAdvertising ?? BlePeripheral.isAdvertising;
+  /// [updateCharacteristic] sends a Queue Status (B) value; the plugin's
+  /// `BlePeripheral.updateCharacteristic` unless a test stands in for it.
+  BleServerService({
+    Future<bool?> Function()? queryAdvertising,
+    UpdateCharacteristic? updateCharacteristic,
+  })  : _queryAdvertising = queryAdvertising ?? BlePeripheral.isAdvertising,
+        _updateCharacteristic = updateCharacteristic ?? _pluginUpdateCharacteristic;
 
   final Future<bool?> Function() _queryAdvertising;
+  final UpdateCharacteristic _updateCharacteristic;
+
+  static Future<void> _pluginUpdateCharacteristic(String characteristicId, Uint8List value) =>
+      BlePeripheral.updateCharacteristic(characteristicId: characteristicId, value: value);
 
   // Service and characteristic UUIDs (same as in ble_service.dart)
   static const String serviceUuid = '0000A000-0000-1000-8000-00805F9B34FB';
@@ -33,9 +63,26 @@ class BleServerService {
   Function(PosterRequest)? onRequestReceived;
   Function(bool connected)? onClientConnectionChanged;
 
+  /// Called with the device id each time a client subscribes to Queue Status
+  /// (B); the app starts the Back Office handshake from it, so updates made
+  /// while no one was subscribed go out (BleInitializer).
+  void Function(String deviceId)? onStatusSubscribed;
+
   // Connection state
   bool _isAdvertising = false;
   bool _isClientConnected = false;
+
+  // Devices subscribed to Queue Status (B). A status update counts as sent
+  // only when one is: with no subscriber the plugin's update is a silent
+  // success on both platforms, and on Apple the client flag above, once set by
+  // a write, is never cleared (no connection callback there). The
+  // subscription callback is reliable on both: Apple reports an unsubscribe
+  // (also on disconnect), Android an unsubscribe for each subscribed
+  // characteristic on disconnect.
+  final Set<String> _statusSubscribers = <String>{};
+
+  /// Whether any client is subscribed to Queue Status (B)
+  bool get hasStatusSubscriber => _statusSubscribers.isNotEmpty;
 
   // Buffer for reassembling fragmented write requests
   final Map<String, List<int>> _writeBuffers = {};
@@ -158,11 +205,11 @@ class BleServerService {
 
       // Set up callbacks
       BlePeripheral.setAdvertisingStatusUpdateCallback(_handleAdvertisingStatusUpdate);
-      BlePeripheral.setConnectionStateChangeCallback(_handleConnectionStateChange);
+      BlePeripheral.setConnectionStateChangeCallback(handleConnectionStateChange);
       BlePeripheral.setReadRequestCallback(_handleReadRequest);
       BlePeripheral.setWriteRequestCallback(_handleWriteRequest);
       BlePeripheral.setMtuChangeCallback(_handleMtuChange);
-      BlePeripheral.setCharacteristicSubscriptionChangeCallback(_handleSubscriptionChange);
+      BlePeripheral.setCharacteristicSubscriptionChangeCallback(handleSubscriptionChange);
 
       debugPrint('[BLE Server] Initialization complete');
     } catch (e) {
@@ -280,18 +327,20 @@ class BleServerService {
     }
   }
 
-  /// Send status update to connected Front Desk client
+  /// Send status update to the subscribed Front Desk client
   ///
-  /// Uses Queue Status Characteristic (B) with Indicate property
+  /// Uses Queue Status Characteristic (B) with Indicate property. Throws a
+  /// [StateError] when not advertising, and a [NoStatusSubscriberException]
+  /// when no client is subscribed to B (nothing is sent; the caller leaves
+  /// the update unsynced for the next handshake).
   Future<void> sendStatusUpdate(PosterRequest request) async {
     if (!_isAdvertising) {
       throw StateError('Not advertising - cannot send status update');
     }
 
-    if (!_isClientConnected) {
-      debugPrint('[BLE Server] No clients connected - status update queued');
-      // Status update will be sent when client connects and performs full sync
-      return;
+    if (!hasStatusSubscriber) {
+      debugPrint('[BLE Server] No client subscribed to Queue Status - status update not sent');
+      throw NoStatusSubscriberException(request.uniqueId);
     }
 
     debugPrint('[BLE Server] Sending status update for ${request.uniqueId}');
@@ -300,11 +349,8 @@ class BleServerService {
       // Full Queue Status payload, or the short form when it does not fit
       final Uint8List data = statusPayloadBytes(request, maxPayloadBytes: maxPayloadBytes);
 
-      // Send notification to connected client
-      await BlePeripheral.updateCharacteristic(
-        characteristicId: queueStatusCharacteristicUuid,
-        value: data,
-      );
+      // Send notification to the subscribed client
+      await _updateCharacteristic(queueStatusCharacteristicUuid, data);
       debugPrint('[BLE Server] Status update sent successfully');
     } catch (e) {
       debugPrint('[BLE Server] Failed to send status update: $e');
@@ -363,7 +409,11 @@ class BleServerService {
   }
 
   /// Handle client connection status changes
-  void _handleConnectionStateChange(String deviceId, bool connected) {
+  ///
+  /// A disconnect forgets that device's payload limit, read snapshot and
+  /// subscription to B (all devices' when the id is empty).
+  @visibleForTesting
+  void handleConnectionStateChange(String deviceId, bool connected) {
     debugPrint('');
     debugPrint('═══════════════════════════════════════════════════════════');
     debugPrint('[BLE Server] 🔔 CONNECTION STATE CHANGE');
@@ -380,9 +430,11 @@ class BleServerService {
       if (deviceId.isEmpty) {
         _payloadLimits.clear();
         _fullQueuePages.clear();
+        _statusSubscribers.clear();
       } else {
         _payloadLimits.remove(deviceId);
         _fullQueuePages.drop(deviceId);
+        _statusSubscribers.remove(deviceId);
       }
     }
     onClientConnectionChanged?.call(connected);
@@ -412,9 +464,12 @@ class BleServerService {
 
   /// Handle a client subscribing to or unsubscribing from a characteristic
   ///
-  /// An unsubscribe from Queue Status (B) removes that device's payload limit:
-  /// it is no longer listening, so its limit no longer bounds status updates.
-  void _handleSubscriptionChange(
+  /// Only Queue Status (B) counts. A subscribe adds the device to the
+  /// subscribers and calls [onStatusSubscribed]. An unsubscribe removes it,
+  /// and removes its payload limit: it is no longer listening, so its limit no
+  /// longer bounds status updates.
+  @visibleForTesting
+  void handleSubscriptionChange(
     String deviceId,
     String characteristicId,
     bool isSubscribed,
@@ -424,11 +479,21 @@ class BleServerService {
       '[BLE Server] Subscription change from $deviceId: char=$characteristicId, '
       'subscribed=$isSubscribed',
     );
-    if (!isSubscribed && sameUuid(characteristicId, queueStatusCharacteristicUuid)) {
+    if (!sameUuid(characteristicId, queueStatusCharacteristicUuid)) return;
+    if (isSubscribed) {
+      _statusSubscribers.add(deviceId);
+      debugPrint(
+        '[BLE Server] $deviceId subscribed to Queue Status '
+        '(${_statusSubscribers.length} subscribed)',
+      );
+      onStatusSubscribed?.call(deviceId);
+    } else {
+      _statusSubscribers.remove(deviceId);
       _payloadLimits.remove(deviceId);
       debugPrint(
         '[BLE Server] $deviceId unsubscribed from Queue Status; its limit removed '
-        '(status update limit now: $maxPayloadBytes bytes)',
+        '(status update limit now: $maxPayloadBytes bytes, '
+        '${_statusSubscribers.length} subscribed)',
       );
     }
   }

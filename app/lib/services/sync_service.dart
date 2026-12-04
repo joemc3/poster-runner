@@ -44,6 +44,13 @@ class SyncService {
   /// test sets a shorter one.
   final Duration handshakeWaitLimit;
 
+  /// How long one side of the handshake waits for the other side's step
+  /// (the Front Desk before Step 3, the Back Office before Step 2)
+  static const Duration defaultHandshakeStepWait = Duration(seconds: 2);
+
+  /// [defaultHandshakeStepWait] unless a test sets a shorter one
+  final Duration handshakeStepWait;
+
   SyncService({
     BleService? bleService,
     BleServerService? bleServerService,
@@ -52,6 +59,7 @@ class SyncService {
     FrontDeskProvider? frontDeskProvider,
     BackOfficeProvider? backOfficeProvider,
     this.handshakeWaitLimit = defaultHandshakeWaitLimit,
+    this.handshakeStepWait = defaultHandshakeStepWait,
   })  : _bleService = bleService,
         _bleServerService = bleServerService,
         _connectionProvider = connectionProvider,
@@ -225,7 +233,7 @@ class SyncService {
     // (This happens passively via Queue Status Characteristic subscription)
     debugPrint('[Sync Service] Step 2: Waiting for status updates from Back Office');
     // Give Back Office time to send status updates
-    await Future.delayed(const Duration(seconds: 2));
+    await Future.delayed(handshakeStepWait);
 
     // Step 3: Read full queue state for reconciliation
     final step3Success = await _readFullQueueSync();
@@ -247,7 +255,7 @@ class SyncService {
     // (This happens passively via Request Characteristic writes)
     debugPrint('[Sync Service] Step 1: Waiting for requests from Front Desk');
     // Give Front Desk time to send requests
-    await Future.delayed(const Duration(seconds: 2));
+    await Future.delayed(handshakeStepWait);
 
     // Step 2: Push all unsynced status updates to Front Desk
     final step2Success = await _pushUnsyncedStatusUpdates();
@@ -339,10 +347,18 @@ class SyncService {
 
   /// Push all unsynced status updates from Back Office to Front Desk
   ///
-  /// Scans local storage for fulfilled requests with isSynced: false
+  /// Scans local storage for fulfilled requests with isSynced: false. A record
+  /// is marked synced only once it went out on Queue Status (B) to a
+  /// subscribed client; with no client subscribed, Step 2 fails and marks
+  /// nothing (the next subscription to B starts the handshake again).
   Future<bool> _pushUnsyncedStatusUpdates() async {
     if (_backOfficeProvider == null) {
       debugPrint('[Sync Service] No Back Office provider available');
+      return false;
+    }
+
+    if (_bleServerService != null && !_bleServerService.hasStatusSubscriber) {
+      debugPrint('[Sync Service] Step 2: no Front Desk subscribed to Queue Status; nothing pushed');
       return false;
     }
 
@@ -380,7 +396,14 @@ class SyncService {
   }
 
   /// Send status update to Front Desk with retry logic
+  ///
+  /// With no client subscribed to Queue Status (B) it fails at once, without
+  /// retries: nothing could receive the update.
   Future<bool> _sendStatusUpdateWithRetry(PosterRequest request) async {
+    if (_bleService == null && _bleServerService != null && !_bleServerService.hasStatusSubscriber) {
+      debugPrint('[Sync Service] No Front Desk subscribed - status update ${request.uniqueId} not sent');
+      return false;
+    }
     for (int attempt = 1; attempt <= maxRetries; attempt++) {
       try {
         debugPrint('[Sync Service] Sending status update ${request.uniqueId} (attempt $attempt/$maxRetries)');
@@ -392,6 +415,10 @@ class SyncService {
           return false; // No service available
         }
         return true;
+      } on NoStatusSubscriberException catch (e) {
+        // The subscriber left: a retry cannot reach anyone either.
+        debugPrint('[Sync Service] Send failed, no retry: $e');
+        return false;
       } catch (e) {
         debugPrint('[Sync Service] Send failed (attempt $attempt/$maxRetries): $e');
 
@@ -554,16 +581,19 @@ class SyncService {
     // Check connection based on service type
     bool isConnected = false;
     if (_bleServerService != null) {
-      // For Back Office, check if client is connected to server
-      isConnected = _bleServerService.isClientConnected;
+      // For Back Office, a client must be subscribed to Queue Status (B): a
+      // connected client that is not subscribed would not get the update
+      // (and on Apple the connected flag is never cleared)
+      isConnected = _bleServerService.hasStatusSubscriber;
     } else if (_bleService != null) {
       // For Front Desk, check if connected to server
       isConnected = _bleService.isConnected;
     }
 
     if (!isConnected) {
-      debugPrint('[Sync Service] Not connected - status update will be queued');
-      // Update is already saved with isSynced: false by BackOfficeProvider
+      debugPrint('[Sync Service] No Front Desk subscribed - status update will be queued');
+      // Update is already saved with isSynced: false by BackOfficeProvider;
+      // Step 2 of the handshake the next subscription starts sends it
       return true; // Return true because we successfully queued it
     }
 

@@ -5,6 +5,7 @@
 // three times, 2 s apart, so these tests take about 10 s each.
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -27,20 +28,22 @@ class StandInPlatform {
 /// A Back Office server whose own gate decides, with the radio stood in for
 ///
 /// The real [BleServerService.sendStatusUpdate] runs first, so its advertising
-/// check refuses or passes exactly as in the app. Its client flag stays false,
-/// so it never reaches the plugin; a send that passes is delivered to the
-/// Front Desk as the Characteristic B bytes it would carry.
+/// check refuses or passes exactly as in the app. A Front Desk is subscribed
+/// to Characteristic B (see setUp) and the plugin's send is a no-op; a send
+/// that passes is delivered to the Front Desk as the Characteristic B bytes
+/// it would carry.
 class StandInServer extends BleServerService {
-  StandInServer(this.platform, this.frontDesk) : super(queryAdvertising: () async => platform.advertising);
+  StandInServer(this.platform, this.frontDesk)
+      : super(
+          queryAdvertising: () async => platform.advertising,
+          updateCharacteristic: (String characteristicId, Uint8List value) async {},
+        );
 
   final StandInPlatform platform;
   final FrontDeskProvider frontDesk;
 
   /// Status updates that got through, in order
   final List<String> delivered = <String>[];
-
-  @override
-  bool get isClientConnected => true;
 
   @override
   Future<void> sendStatusUpdate(PosterRequest request) async {
@@ -73,6 +76,7 @@ void main() {
     make = RecordFactory(5);
     platform = StandInPlatform();
     server = StandInServer(platform, frontDesk);
+    server.handleSubscriptionChange('front-desk', BleServerService.queueStatusCharacteristicUuid, true, null);
     sync = SyncService(
       bleServerService: server,
       connectionProvider: BleConnectionProvider(),

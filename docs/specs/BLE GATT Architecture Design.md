@@ -36,6 +36,10 @@ We need three main characteristics for reliable, bidirectional data exchange.
 |**Short Form**|JSON/Byte array: `{uniqueId, status, timestampPulled}` (the payload before the poster fields were added)|Sent when neither the full nor the middle form fits the limit the connected client reported.|
 |**Permissions**|**Indicate** (Server pushes update to Client with acknowledgment)|The Back Office (Server) uses this to push fulfillment status updates to the Front Desk (Client). **Indication** is used to ensure the Front Desk acknowledges receipt of the fulfillment status.|
 
+##### No subscriber
+
+A status update goes out on B only when a Front Desk is subscribed to it; the Back Office keeps the set of subscribed devices from the `ble_peripheral` subscription callback (a subscribe adds the device, an unsubscribe or a disconnect removes it; a disconnect with no usable device id clears them all). With none subscribed, `BleServerService.sendStatusUpdate` throws `NoStatusSubscriberException` and sends nothing, since the plugin's update would succeed silently with no one listening. Being connected is not enough: a client may be connected and not subscribed, and an Apple Back Office gets no disconnect callback. Each subscription to B starts the Back Office's reconnection handshake, whose Step 2 sends the updates saved while no one was subscribed (see the Synchronization Protocol).
+
 ##### Status update size
 
 An indication cannot be split, so the whole payload must fit in one packet. A realistic status update (a 36-character `uniqueId`, a 10-character poster number such as `T5B-SPCA-9`, local ISO 8601 timestamps with microseconds) is 192 bytes in the full form, 147 bytes in the middle form and 119 bytes in the short form. The Front Desk requests a 512-byte MTU, which leaves 509 bytes of payload, so the full form fits. An Apple central picks its own MTU, however (`requestMtu` cannot raise it there); at an MTU of 185 the limit is 182 bytes: the full form does not fit, and the middle form does.

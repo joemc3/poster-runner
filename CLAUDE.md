@@ -274,6 +274,7 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
    - Short form: `{uniqueId, status, timestampPulled}` (about 119 bytes), when the middle form does not fit either. A release the Front Desk never sent then reaches it through Characteristic C on the next reconnect.
    - The limit comes from the `ble_peripheral` MTU callback: minus 3 on Android (it reports the ATT MTU), as is on iOS and macOS (it reports `maximumUpdateValueLength`). The limit is kept per device and the smallest applies; a device's limit is removed when it disconnects or unsubscribes from B. Characteristics are matched with `BleServerService.sameUuid` (case ignored, a short id such as `A002` expanded to the full base UUID).
    - Badge text, order ID and title are never sent.
+   - Sent only to a subscriber. The Back Office keeps the devices subscribed to B (`BleServerService.hasStatusSubscriber`; subscribe adds, unsubscribe or disconnect removes, a disconnect with an empty id clears all). With none, `sendStatusUpdate` throws `NoStatusSubscriberException` and sends nothing (the plugin's update is a silent success with no subscriber, and an Apple Back Office's connected flag, set by the first write, is never cleared). The update stays `isSynced: false`. Each subscription to B calls `onStatusSubscribed`, which starts the Back Office handshake (`BleInitializer.handshakeOnStatusSubscribe`); its Step 2 sends what is waiting. The plugin call is behind the constructor's `updateCharacteristic` seam.
 
 3. **Full Queue Sync Characteristic (C)** - `0000A003-...`
    - Back Office → Front Desk, read in pages (`lib/services/full_queue_pages.dart`); properties Write (with response) and Read
@@ -304,12 +305,14 @@ The last four (and `isSynced`) are never sent over BLE, in any payload.
 
 **On Disconnection:**
 - Front Desk: Displays warning banner, caches new requests locally with `isSynced: false`
-- Back Office: Displays warning banner, flags status updates with `isSynced: false`
+- Back Office: Displays warning banner, flags status updates with `isSynced: false`. "Disconnected" here means no Front Desk subscribed to B: a status update counts as synced only once it went out on B to a subscriber. With none, it is not sent (no retries), stays unsynced and shows in the unsynced count (`getUnsyncedFulfilledCount`, refreshed by the provider's listener on the `fulfilled_requests` box)
 
 **Three-Step Reconnection Handshake:**
 1. Front Desk pushes all unsynced requests
 2. Back Office pushes all unsynced status updates
 3. Front Desk reads full queue state for reconciliation
+
+The Front Desk starts its handshake on connect; the Back Office starts its own when a Front Desk subscribes to B. Back Office Step 2 with no subscriber fails and marks nothing. A release the Front Desk missed reaches it once at the next reconnect: over B in Step 2, and in the Step 3 read (which serves every fulfilled record whatever its isSynced; the audit is saved by uniqueId). The passive waits (Front Desk before Step 3, Back Office before Step 2) are `handshakeStepWait`, 2 s.
 
 One handshake runs at a time (`SyncService.executeReconnectionHandshake`): a call while one runs waits for it, then runs its own. At most one waits; a further call joins the waiting one. A waiting handshake waits at most 10 minutes (`handshakeWaitLimit`) for the running one, then runs anyway.
 
@@ -782,8 +785,9 @@ This project has specialized agents configured in `.claude/agents/` to help with
 - `test/widgets/delivered_log_row_test.dart` - Delivered log row: badge text on one line, order and title line, PULL message, no recipient line without badge text
 - `test/screens/back_office/fulfilled_log_search_test.dart` - Delivered log search fields and the Clear All confirmation text
 - `test/screens/back_office/delivered_log_screen_test.dart` - Delivered log widget tests: recipient lines, search by badge, Clear All emptying the log and the review count
-- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, the per-device Characteristic C read snapshot (page requests, pages and reads at an offset are in full_queue_pages_test.dart), and "advertising already started" taken as advertising (the plugin stood in for)
+- `test/services/ble_server_service_test.dart` - Characteristic B status payload size, the middle and short forms, the MTU limit per platform and per device (smallest applies), UUID matching, the per-device Characteristic C read snapshot (page requests, pages and reads at an offset are in full_queue_pages_test.dart), "advertising already started" taken as advertising (the plugin stood in for), and the subscribers to B (subscribe, unsubscribe, disconnect, short UUID, other characteristics ignored; a send with none throws and reaches no plugin)
 - `test/providers/refused_status_updates_test.dart` - Releases made while status updates were refused reach the Front Desk at the next reconnect (Step 2 push, or the Step 3 paged read)
+- `test/providers/unsynced_without_client_test.dart` - Releases with no Front Desk subscribed to B (none connected, or connected and not subscribed, or after an unsubscribe or disconnect) stay unsynced and are sent over B once when one subscribes; a full reconnect (Step 2 over B, Step 3 over C) leaves one record; a record an older build marked synced but never sent arrives through Step 3 only; the provider notifies when Step 2 marks records synced
 - `test/providers/front_desk_status_update_test.dart` - Front Desk status updates, including releases it never sent and de-duplication with the full-sync read
 
 **Test Coverage:** Low - models, Back Office provider, persistence, scanning, Front Desk status updates and the status payload size; no tests against a BLE device yet
@@ -837,6 +841,7 @@ This project has specialized agents configured in `.claude/agents/` to help with
 7. **CCCD Auto-Added:** ble_peripheral automatically adds CCCD descriptors for notify/indicate properties
 8. **Payload Buffering:** BLE server buffers writes with 1-second timer to handle fragmented messages
 9. **Advertising Already Started:** the native peripheral outlives a hot restart, and a second start fails with "Advertising has already started." (Android: "Already started"). `BleServerService` then asks the platform (`BlePeripheral.isAdvertising`) and counts as advertising if it says so. Only a failed start asks (Android's answer is a cached flag), and an answer that arrives after a newer report or a stop is ignored
+10. **Connected Is Not Subscribed:** a Back Office status update goes out only to a client subscribed to B (`hasStatusSubscriber`), never on `isClientConnected`: with no subscriber the plugin's update succeeds silently on both platforms, and on Apple the connected flag (set by the first write, no connection callback) is never cleared
 
 ## Design Philosophy
 
