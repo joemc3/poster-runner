@@ -71,6 +71,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   now_start=$(start_time "$pid")
   if [ -z "$now_start" ]; then
     echo "make tidy: PID $pid ($command) has already exited; skipped."
+    echo "make tidy:   anything it launched that outlived it (an app whose flutter run died) cannot be found by PID; check with: ps -o pid,ppid,lstart,command -ax | grep '$ROOT'"
     continue
   fi
   if [ "$now_start" != "$recorded_start" ]; then
