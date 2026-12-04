@@ -7,8 +7,10 @@
 // Real Back Office and Front Desk providers over Hive, the real
 // BleServerService and SyncService; only the plugin is stood in for. A send on
 // B is delivered to the Front Desk as the bytes it would carry. The handshake
-// waits are 10 ms here (2 s in the app).
+// waits, the pacing and the retry delays are a few ms here (seconds in the
+// app).
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -30,6 +32,7 @@ import '../helpers/hive_test_helper.dart';
 const String frontDeskId = 'front-desk';
 const String characteristicB = BleServerService.queueStatusCharacteristicUuid;
 const Duration stepWait = Duration(milliseconds: 10);
+const Duration pacing = Duration(milliseconds: 20);
 
 /// A Front Desk BleService with no plugin behind it: Step 1 writes are
 /// counted, Step 3 is the real paged read over a [StandInRadio]
@@ -76,6 +79,15 @@ void main() {
   /// uniqueIds of the status updates that went over B, in order
   late List<String> sentOverB;
 
+  /// uniqueIds of every send the plugin was asked for, failed ones included
+  late List<String> sendAttempts;
+
+  /// Runs inside each plugin send, before it succeeds or fails
+  Future<void> Function(String uniqueId)? duringSend;
+
+  /// The next this many plugin sends fail
+  late int failNextSends;
+
   /// Handshakes started by subscriptions to B, not yet awaited
   late List<Future<bool>> handshakes;
 
@@ -86,6 +98,9 @@ void main() {
     frontDesk = FrontDeskProvider(hive.persistenceService);
     make = RecordFactory(11);
     sentOverB = <String>[];
+    sendAttempts = <String>[];
+    duringSend = null;
+    failNextSends = 0;
     handshakes = <Future<bool>>[];
 
     server = BleServerService(
@@ -93,7 +108,14 @@ void main() {
       updateCharacteristic: (String characteristicId, Uint8List value) async {
         expect(characteristicId, characteristicB);
         final Map<String, dynamic> payload = jsonDecode(utf8.decode(value)) as Map<String, dynamic>;
-        sentOverB.add(payload['uniqueId'] as String);
+        final String uniqueId = payload['uniqueId'] as String;
+        sendAttempts.add(uniqueId);
+        await duringSend?.call(uniqueId);
+        if (failNextSends > 0) {
+          failNextSends--;
+          throw StateError('stand-in send failure');
+        }
+        sentOverB.add(uniqueId);
         await frontDesk.handleStatusUpdate(payload);
       },
     );
@@ -104,6 +126,9 @@ void main() {
       persistenceService: hive.persistenceService,
       backOfficeProvider: backOffice,
       handshakeStepWait: stepWait,
+      statusUpdatePacing: pacing,
+      statusRetryDelay: const Duration(milliseconds: 1),
+      subscriberHandshakeRetryDelay: const Duration(milliseconds: 10),
     );
     backOffice.setSyncService(sync);
     // The app's wiring: a subscription to B starts the Back Office handshake.
@@ -132,6 +157,15 @@ void main() {
     final List<Future<bool>> started = List<Future<bool>>.of(handshakes);
     handshakes.clear();
     return Future.wait(started);
+  }
+
+  /// Wait (at most 5 s) until [done] holds
+  Future<void> waitUntil(bool Function() done) async {
+    final Stopwatch clock = Stopwatch()..start();
+    while (!done()) {
+      if (clock.elapsed > const Duration(seconds: 5)) fail('timed out waiting');
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
   }
 
   bool syncedOnBackOffice(PosterRequest r) =>
@@ -296,5 +330,141 @@ void main() {
     expect(sentOverB, hasLength(2));
     expect(countsSeen, isNotEmpty);
     expect(countsSeen.last, 0);
+  });
+
+  // Review round 1, finding 1: the plugin has no flow control, so Step 2
+  // paces its sends.
+  test('Step 2 sends are paced apart', () async {
+    expect(SyncService.defaultStatusUpdatePacing, const Duration(milliseconds: 150));
+    for (int i = 0; i < 3; i++) {
+      await releaseOne();
+    }
+    final Stopwatch clock = Stopwatch()..start();
+    final List<Duration> sentAt = <Duration>[];
+    duringSend = (_) async => sentAt.add(clock.elapsed);
+
+    expect(await subscribe(), <bool>[true]);
+
+    expect(sentOverB, hasLength(3));
+    expect(sentAt[1] - sentAt[0], greaterThanOrEqualTo(pacing));
+    expect(sentAt[2] - sentAt[1], greaterThanOrEqualTo(pacing));
+    expect(backOffice.getUnsyncedFulfilledCount(), 0);
+  });
+
+  // Review round 1, finding 3: Clear All while an update is being sent must
+  // not bring the record back when it is marked synced.
+  test('a record cleared while Step 2 sends it stays gone', () async {
+    final PosterRequest released = await releaseOne();
+    duringSend = (_) async {
+      expect(await backOffice.clearAllFulfilledRequests(), isTrue);
+    };
+
+    expect(await subscribe(), <bool>[true]);
+
+    expect(sentOverB, <String>[released.uniqueId]);
+    expect(hive.persistenceService.getFulfilledRequest(released.uniqueId), isNull);
+    expect(backOffice.getFulfilledRequests(), isEmpty);
+    expect(backOffice.getUnsyncedFulfilledCount(), 0);
+  });
+
+  test('a record cleared while it is sent live stays gone', () async {
+    await subscribe();
+    duringSend = (_) async {
+      expect(await backOffice.clearAllFulfilledRequests(), isTrue);
+    };
+
+    final PosterRequest released = await releaseOne();
+
+    expect(sentOverB, <String>[released.uniqueId]);
+    expect(hive.persistenceService.getFulfilledRequest(released.uniqueId), isNull);
+    expect(backOffice.getFulfilledRequests(), isEmpty);
+  });
+
+  // Review round 1, finding 4: a failed handshake started by a subscription
+  // is tried again while the Front Desk stays subscribed.
+  test('a failed subscriber handshake is tried again; the retry sends the record once', () async {
+    final PosterRequest released = await releaseOne();
+    failNextSends = SyncService.maxRetries; // every try of the first handshake's send
+
+    expect(await subscribe(), <bool>[true]);
+
+    expect(sendAttempts, hasLength(SyncService.maxRetries + 1));
+    expectDeliveredOnce(released);
+    expect(sentOverB, <String>[released.uniqueId]);
+    expect(backOffice.getUnsyncedFulfilledCount(), 0);
+  });
+
+  test('subscriber handshakes stop after three tries', () async {
+    final PosterRequest released = await releaseOne();
+    failNextSends = 1000;
+
+    expect(await subscribe(), <bool>[false]);
+
+    expect(SyncService.subscriberHandshakeTries, 3);
+    expect(sendAttempts, hasLength(SyncService.subscriberHandshakeTries * SyncService.maxRetries));
+    expectWaiting(released);
+    expect(backOffice.getUnsyncedFulfilledCount(), 1);
+  });
+
+  test('subscriber handshakes stop as soon as no one is subscribed', () async {
+    final PosterRequest released = await releaseOne();
+    // A retry delay of a minute: had the handshake been tried again, the
+    // test would time out.
+    final SyncService patient = SyncService(
+      bleServerService: server,
+      connectionProvider: BleConnectionProvider(),
+      persistenceService: hive.persistenceService,
+      backOfficeProvider: backOffice,
+      handshakeStepWait: stepWait,
+      statusRetryDelay: const Duration(milliseconds: 1),
+      subscriberHandshakeRetryDelay: const Duration(minutes: 1),
+    );
+    final Future<bool> Function(String) start = BleInitializer.handshakeOnStatusSubscribe(patient);
+    server.onStatusSubscribed = (String deviceId) => handshakes.add(start(deviceId));
+    failNextSends = 1000;
+    duringSend = (_) async {
+      server.handleSubscriptionChange(frontDeskId, characteristicB, false, null);
+    };
+
+    expect(await subscribe(), <bool>[false]);
+
+    expect(sendAttempts, hasLength(1)); // the send was not tried again either
+    expectWaiting(released);
+  }, timeout: const Timeout(Duration(seconds: 10)));
+
+  // Review round 1, finding 5: a live send and Step 2 do not send the same
+  // record twice.
+  test('Step 2 skips a record that is being sent live', () async {
+    await subscribe();
+    final Completer<void> gate = Completer<void>();
+    duringSend = (_) => gate.future;
+
+    final Future<PosterRequest> releasing = releaseOne();
+    await waitUntil(() => sendAttempts.isNotEmpty);
+    expect(await sync.executeReconnectionHandshake(), isTrue);
+    expect(sendAttempts, hasLength(1));
+
+    duringSend = null;
+    gate.complete();
+    final PosterRequest released = await releasing;
+    expectDeliveredOnce(released);
+    expect(sendAttempts, <String>[released.uniqueId]);
+  });
+
+  test('a live send of a record Step 2 is sending is not made', () async {
+    final PosterRequest released = await releaseOne();
+    final Completer<void> gate = Completer<void>();
+    duringSend = (_) => gate.future;
+
+    server.handleSubscriptionChange(frontDeskId, characteristicB, true, null);
+    await waitUntil(() => sendAttempts.isNotEmpty);
+    expect(await sync.sendStatusUpdate(released), isTrue);
+    expect(sendAttempts, hasLength(1));
+
+    duringSend = null;
+    gate.complete();
+    expect(await Future.wait(handshakes), <bool>[true]);
+    expectDeliveredOnce(released);
+    expect(sendAttempts, <String>[released.uniqueId]);
   });
 }

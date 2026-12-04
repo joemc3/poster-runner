@@ -33,16 +33,17 @@ import 'persistence_service.dart';
 class BleInitializer {
   /// The Back Office's reaction to a client subscribing to Queue Status (B)
   ///
-  /// Starts the reconnection handshake ([SyncService.executeReconnectionHandshake],
-  /// one at a time), so status updates saved unsynced while no Front Desk was
+  /// Starts the reconnection handshake ([SyncService.handshakeForSubscriber]:
+  /// one at a time, a failed one tried again while the Front Desk stays
+  /// subscribed), so status updates saved unsynced while no Front Desk was
   /// subscribed go out on B in Step 2 and are then marked synced. Returns the
-  /// handshake's result, for tests; the app ignores it (the handshake catches
-  /// its own errors).
+  /// result, for tests; the app ignores it (the handshake catches its own
+  /// errors).
   @visibleForTesting
   static Future<bool> Function(String deviceId) handshakeOnStatusSubscribe(SyncService syncService) {
     return (String deviceId) {
       debugPrint('[BLE Initializer] $deviceId subscribed to Queue Status; starting the Back Office handshake');
-      return syncService.executeReconnectionHandshake();
+      return syncService.handshakeForSubscriber();
     };
   }
 

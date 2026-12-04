@@ -72,13 +72,17 @@ class BleServerService {
   bool _isAdvertising = false;
   bool _isClientConnected = false;
 
-  // Devices subscribed to Queue Status (B). A status update counts as sent
-  // only when one is: with no subscriber the plugin's update is a silent
-  // success on both platforms, and on Apple the client flag above, once set by
-  // a write, is never cleared (no connection callback there). The
-  // subscription callback is reliable on both: Apple reports an unsubscribe
-  // (also on disconnect), Android an unsubscribe for each subscribed
-  // characteristic on disconnect.
+  // Devices subscribed to Queue Status (B). A status update is handed to the
+  // platform only when one is: with no subscriber the plugin's update is a
+  // silent success on both platforms, and on Apple the client flag above,
+  // once set by a write, is never cleared (no connection callback there).
+  // Even with a subscriber, delivery is not confirmed: ble_peripheral 2.4.0
+  // has no flow control (SyncService paces Step 2; the Front Desk's Step 3
+  // read covers a loss). The subscription callback is reliable on both:
+  // Apple reports an unsubscribe (also on disconnect), Android an
+  // unsubscribe for each subscribed characteristic on disconnect. The set
+  // starts empty, so after a hot restart (debug only) a Front Desk still
+  // subscribed from before is not known until it reconnects.
   final Set<String> _statusSubscribers = <String>{};
 
   /// Whether any client is subscribed to Queue Status (B)
