@@ -241,11 +241,24 @@ class SyncService {
     }
     final Future<bool> started = _runSubscriberHandshakes();
     _subscriberHandshake = started;
+    // _runSubscriberHandshakes never completes with an error, so the future
+    // whenComplete returns, which nothing awaits, cannot carry one either.
     started.whenComplete(() => _subscriberHandshake = null);
     return started;
   }
 
+  // Completes with false instead of an error: its callers (the subscription
+  // callback, and the whenComplete above) do not await it.
   Future<bool> _runSubscriberHandshakes() async {
+    try {
+      return await _tryHandshakesWhileSubscribed();
+    } catch (e) {
+      debugPrint('[Sync Service] Subscriber handshake failed with an error: $e');
+      return false;
+    }
+  }
+
+  Future<bool> _tryHandshakesWhileSubscribed() async {
     final BleServerService? server = _bleServerService;
     bool noSubscriber() {
       if (server == null || server.hasStatusSubscriber) return false;
